@@ -10,6 +10,7 @@ import {
   db, 
   googleProvider, 
   signInWithPopup, 
+  signInWithRedirect,
   signOut, 
   onAuthStateChanged, 
   collection, 
@@ -2017,8 +2018,22 @@ export default function App() {
       console.log("Login successful:", result.user.email);
       playSuccess();
     } catch (error: any) {
+      if (error?.code === 'auth/popup-blocked') {
+        try {
+          await signInWithRedirect(auth, googleProvider);
+          return;
+        } catch (redirectError: any) {
+          error = redirectError;
+        }
+      }
+
       console.error("Login error:", error);
-      addOutput(`ERRO DE ACESSO: ${error.message || 'Falha ao conectar ao sistema.'}`, 'error');
+      const message = error?.code === 'auth/unauthorized-domain'
+        ? 'Este domínio não está autorizado no Firebase Authentication. Adicione hayato-takahashi-vtbr.github.io em Authentication > Settings > Authorized domains.'
+        : error?.code === 'auth/operation-not-allowed'
+          ? 'O login com Google está desativado. Ative o provedor Google em Firebase Authentication > Sign-in method.'
+          : error?.message || 'Falha ao conectar ao sistema.';
+      addOutput(`ERRO DE ACESSO: ${message}`, 'error');
     }
   };
 
