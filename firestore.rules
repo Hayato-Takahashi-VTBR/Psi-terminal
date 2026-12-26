@@ -1,0 +1,288 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // ===============================================================
+    // Assumed Data Model
+    // ===============================================================
+    //
+    // Collection: users
+    // Fields: uid, email, role, displayName, photoURL, achievements, authorizedForSecure, 
+    //         followedRooms, following, followersCount, friendCode, profileUpdateCount, 
+    //         lastProfileUpdateReset, mainframeId
+    //
+    // Collection: files
+    // Fields: name, type, content, parentId, password, ownerId, createdAt, isEnigma, 
+    //         enigmaSolution, enigmaRewardId
+    //
+    // Collection: chat_rooms
+    // Fields: name, createdBy, createdAt, isOfficial, isLocked
+    //
+    // Collection: chat_messages
+    // Fields: roomId, userId, userName, userPhotoURL, text, createdAt, isEdited
+    //
+    // Collection: forum_posts
+    // Fields: userId, userName, userPhotoURL, title, content, createdAt, likes, isEdited, imageUrl
+    //
+    // Collection: friend_requests
+    // Fields: fromUid, fromName, toUid, status, createdAt
+    //
+    // Collection: achievements
+    // Fields: title, description, icon, imageUrl
+    //
+    // Collection: achievement_tokens
+    // Fields: achievementId, code, isRedeemed, redeemedBy, redeemedAt, createdAt
+    //
+    // Collection: official_participants
+    // Fields: userId, socialLinks, addedBy, updatedAt
+    //
+    // Collection: forum_likes
+    // Fields: postId, userId, createdAt
+    //
+    // Collection: forum_comments
+    // Fields: postId, userId, userName, userPhotoURL, text, createdAt
+    //
+    // Collection: notifications
+    // Fields: toUid, fromUid, fromDisplayName, fromPhotoURL, type, postId, postTitle, status, createdAt
+    //
+    // Collection: tickets
+    // Fields: ticketId, minecraftNick, uuid, carriage, seat, destination, imageMode, issuedDate, createdAt
+    //
+    // Collection: arg_progress
+    // Fields: uid, displayName, email, facadeBreached, facadeBreachedAt, solvedEnigmas, solvedEnigmaNames, solvedCount, lastSolvedAt, lastTicketId, lastActivityAt
+    //
+    // ===============================================================
+
+    // ===============================================================
+    // Helper Functions
+    // ===============================================================
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    function isAdmin() {
+      return isAuthenticated() &&
+        ((exists(/databases/$(database)/documents/users/$(request.auth.uid)) && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'admin') ||
+         (request.auth.token.get('email', '').lower() == "thep.s.ientertainment@gmail.com") ||
+         (request.auth.token.get('email', '').lower() == "hayatinho.kaozu@gmail.com") ||
+         (request.auth.token.get('email', '').lower() == "kauephellipecruzsilva@gmail.com") ||
+         (request.auth.token.get('email', '').lower() == "equipe.tfoxy@gmail.com"));
+    }
+
+    function hasRequiredFields(fields) {
+      return request.resource.data.keys().hasAll(fields);
+    }
+
+    function hasOnlyAllowedFields(fields) {
+      return request.resource.data.keys().hasOnly(fields);
+    }
+
+    function isValidEmail(email) {
+      return email is string && email.matches("^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,}$");
+    }
+
+    // ===============================================================
+    // Domain Validators
+    // ===============================================================
+
+    function isValidUser(data) {
+      return data.uid is string && data.role in ['admin', 'user'] &&
+             data.displayName is string && data.displayName.size() > 0 && data.displayName.size() < 100 &&
+             (!('photoURL' in data) || (data.photoURL is string && data.photoURL.size() < 1048576)) &&
+             (!('achievements' in data) || (data.achievements is list)) &&
+             (!('friendCode' in data) || (data.friendCode is string)) &&
+             (!('mainframeId' in data) || (data.mainframeId is string));
+    }
+
+    function isValidFile(data) {
+      return hasRequiredFields(['name', 'type', 'parentId', 'ownerId']) &&
+             data.name is string && data.name.size() > 0 && data.name.size() < 100 &&
+             data.type in ['file', 'folder'] && data.parentId is string &&
+             data.ownerId is string;
+    }
+
+    function isValidChatMessage(data) {
+      return hasRequiredFields(['roomId', 'userId', 'userName', 'text']) &&
+             data.roomId is string && data.userId is string &&
+             data.userName is string && data.text is string && data.text.size() > 0 && data.text.size() < 2000;
+    }
+
+    function isValidForumPost(data) {
+      return hasRequiredFields(['userId', 'userName', 'title', 'content', 'likes']) &&
+             data.userId is string && data.userName is string &&
+             data.title is string && data.title.size() > 0 && data.title.size() < 200 &&
+             data.content is string && data.content.size() > 0 && data.content.size() < 5000 &&
+             data.likes is number;
+    }
+
+    function isValidForumComment(data) {
+      return hasRequiredFields(['postId', 'userId', 'userName', 'text']) &&
+             data.postId is string && data.userId is string &&
+             data.userName is string && data.text is string && data.text.size() > 0 && data.text.size() < 1000;
+    }
+
+    function isValidNotification(data) {
+      return hasRequiredFields(['toUid', 'fromUid', 'fromDisplayName', 'type', 'status']) &&
+             data.toUid is string && data.fromUid is string &&
+             data.fromDisplayName is string && 
+             data.type in ['friend_request', 'post_like', 'post_comment'] &&
+             data.status in ['pending', 'accepted', 'declined', 'read'];
+    }
+
+    function isValidAnnouncement(data) {
+      return hasRequiredFields(['text', 'type', 'active', 'createdBy']) &&
+             data.text is string && data.text.size() > 0 && data.text.size() < 1000 &&
+             data.type in ['info', 'warning', 'critical'] &&
+             data.active is bool && data.createdBy is string;
+    }
+
+    function isValidTicket(data) {
+      return hasRequiredFields(['ticketId', 'minecraftNick', 'carriage', 'seat', 'destination', 'imageMode']) &&
+             data.ticketId is string && data.ticketId.matches("^PSI-[A-Z0-9]{4}-[A-Z0-9]{4}$") &&
+             data.minecraftNick is string && data.minecraftNick.matches("^[a-zA-Z0-9_]{3,16}$") &&
+             data.carriage is string && data.carriage.size() > 0 && data.carriage.size() <= 8 &&
+             data.seat is string && data.seat.size() > 0 && data.seat.size() <= 8 &&
+             data.destination == 'ÉDEN' &&
+             data.imageMode in ['head', 'body', 'custom'] &&
+             (!('uuid' in data) || (data.uuid is string && data.uuid.size() <= 40)) &&
+             (!('issuedDate' in data) || (data.issuedDate is string && data.issuedDate.size() <= 20));
+    }
+
+    function isValidArgProgress(data, userId) {
+      return hasRequiredFields(['uid', 'solvedEnigmas', 'solvedCount']) &&
+             data.uid == userId &&
+             data.solvedEnigmas is list && data.solvedEnigmas.size() <= 200 &&
+             data.solvedCount is number && data.solvedCount >= 0 && data.solvedCount <= 200 &&
+             (!('displayName' in data) || (data.displayName is string && data.displayName.size() <= 100)) &&
+             (!('email' in data) || (data.email is string && data.email.size() <= 150)) &&
+             (!('facadeBreached' in data) || (data.facadeBreached is bool)) &&
+             (!('solvedEnigmaNames' in data) || (data.solvedEnigmaNames is list && data.solvedEnigmaNames.size() <= 200)) &&
+             (!('lastTicketId' in data) || (data.lastTicketId is string && data.lastTicketId.size() <= 32));
+    }
+
+    // ===============================================================
+    // Rules
+    // ===============================================================
+
+    match /users/{userId} {
+      allow read: if isAuthenticated();
+      allow create: if isOwner(userId) && isValidUser(request.resource.data) && 
+                      (request.resource.data.role == 'user' || isAdmin());
+      allow update: if isAuthenticated() && 
+                      (isAdmin() || 
+                       (isOwner(userId) && request.resource.data.role == resource.data.role && isValidUser(request.resource.data)));
+    }
+
+    match /files/{fileId} {
+      allow read: if isAuthenticated();
+      allow create: if isAuthenticated() && isValidFile(request.resource.data) && request.resource.data.ownerId == request.auth.uid;
+      allow update, delete: if isAuthenticated() && (resource.data.ownerId == request.auth.uid || isAdmin());
+    }
+
+    match /chat_rooms/{roomId} {
+      allow read: if isAuthenticated();
+      allow create: if isAuthenticated() && (!request.resource.data.isOfficial || isAdmin());
+      allow update, delete: if isAdmin() || (isAuthenticated() && resource.data.createdBy == request.auth.uid && !resource.data.isOfficial);
+    }
+
+    match /chat_messages/{messageId} {
+      allow read: if isAuthenticated();
+      allow create: if isAuthenticated() && isValidChatMessage(request.resource.data) && request.resource.data.userId == request.auth.uid;
+      allow update: if isAuthenticated() && resource.data.userId == request.auth.uid && isValidChatMessage(request.resource.data);
+      allow delete: if isAdmin() || (isAuthenticated() && resource.data.userId == request.auth.uid);
+    }
+
+    match /forum_posts/{postId} {
+      allow read: if isAuthenticated();
+      allow create: if isAuthenticated() && isValidForumPost(request.resource.data) && request.resource.data.userId == request.auth.uid;
+      allow update: if isAuthenticated() && 
+                      (
+                        (resource.data.userId == request.auth.uid && isValidForumPost(request.resource.data)) || 
+                        (request.resource.data.diff(resource.data).affectedKeys().hasOnly(['likes']) && request.resource.data.likes is number)
+                      );
+      allow delete: if isAdmin() || (isAuthenticated() && resource.data.userId == request.auth.uid);
+    }
+
+    match /friend_requests/{requestId} {
+      allow read: if isAuthenticated() && (resource.data.fromUid == request.auth.uid || resource.data.toUid == request.auth.uid);
+      allow create: if isAuthenticated() && request.resource.data.fromUid == request.auth.uid;
+      allow update: if isAuthenticated() && (resource.data.toUid == request.auth.uid || resource.data.fromUid == request.auth.uid);
+      allow delete: if isAuthenticated() && (resource.data.fromUid == request.auth.uid || resource.data.toUid == request.auth.uid);
+    }
+
+    match /achievements/{achievementId} {
+      allow read: if isAuthenticated();
+      allow write: if isAdmin();
+    }
+
+    match /achievement_tokens/{tokenId} {
+      allow read: if isAuthenticated();
+      allow create: if isAdmin();
+      allow update: if isAdmin() || (isAuthenticated() && 
+        request.resource.data.diff(resource.data).affectedKeys().hasAny(['isRedeemed', 'redeemedBy', 'redeemedAt']) &&
+        request.resource.data.isRedeemed == true &&
+        request.resource.data.redeemedBy == request.auth.uid &&
+        resource.data.isRedeemed == false);
+    }
+
+    match /forum_likes/{likeId} {
+      allow read: if isAuthenticated();
+      allow create: if isAuthenticated() && request.resource.data.userId == request.auth.uid;
+      allow delete: if isAuthenticated() && resource.data.userId == request.auth.uid;
+    }
+
+    match /forum_comments/{commentId} {
+      allow read: if isAuthenticated();
+      allow create: if isAuthenticated() && isValidForumComment(request.resource.data) && request.resource.data.userId == request.auth.uid;
+      allow update: if isAuthenticated() && resource.data.userId == request.auth.uid && isValidForumComment(request.resource.data);
+      allow delete: if isAdmin() || (isAuthenticated() && resource.data.userId == request.auth.uid);
+    }
+
+    match /notifications/{notificationId} {
+      allow read: if isAuthenticated() && (resource.data.toUid == request.auth.uid || resource.data.fromUid == request.auth.uid);
+      allow create: if isAuthenticated() && isValidNotification(request.resource.data) && request.resource.data.fromUid == request.auth.uid;
+      allow update: if isAuthenticated() && (resource.data.toUid == request.auth.uid || resource.data.fromUid == request.auth.uid);
+      allow delete: if isAuthenticated() && (resource.data.toUid == request.auth.uid || resource.data.fromUid == request.auth.uid);
+    }
+
+    match /official_participants/{participantId} {
+      allow read: if isAuthenticated();
+      allow write: if isAdmin();
+    }
+
+    match /announcements/{announcementId} {
+      allow read: if isAuthenticated();
+      allow write: if isAdmin() && isValidAnnouncement(request.resource.data);
+    }
+
+    match /tickets/{ticketId} {
+      allow create: if isValidTicket(request.resource.data) && request.resource.data.ticketId == ticketId;
+      allow read, delete: if isAdmin();
+      allow update: if false;
+    }
+
+    match /arg_progress/{userId} {
+      allow read: if isAuthenticated() && (isOwner(userId) || isAdmin());
+      allow create, update: if isOwner(userId) && isValidArgProgress(request.resource.data, userId);
+      allow delete: if isAdmin();
+    }
+
+    match /system_config/{configId} {
+      allow read: if isAuthenticated();
+      allow write: if isAdmin();
+    }
+
+    match /radio_assets/{assetId} {
+      allow read: if isAuthenticated();
+      allow write: if isAdmin();
+
+      match /chunks/{chunkId} {
+        allow read: if isAuthenticated();
+        allow write: if isAdmin();
+      }
+    }
+  }
+}

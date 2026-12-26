@@ -1,0 +1,260 @@
+{
+  "entities": {
+    "FileItem": {
+      "title": "FileItem",
+      "description": "Represents a file or folder in the terminal filesystem.",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string" },
+        "type": { "type": "string", "enum": ["file", "folder"] },
+        "content": { "type": "string" },
+        "parentId": { "type": "string" },
+        "password": { "type": "string" },
+        "ownerId": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "isEnigma": { "type": "boolean" },
+        "enigmaSolution": { "type": "string" },
+        "enigmaRewardId": { "type": "string" },
+        "enigmaStage": { "type": "number" },
+        "enigmaHint": { "type": "string" },
+        "enigmaNextMessage": { "type": "string" }
+      },
+      "required": ["name", "type", "parentId", "ownerId"]
+    },
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "User profile data and permissions.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string" },
+        "email": { "type": "string", "format": "email" },
+        "role": { "type": "string", "enum": ["admin", "user"] },
+        "displayName": { "type": "string" },
+        "photoURL": { "type": "string" },
+        "achievements": { "type": "array", "items": { "type": "string" } },
+        "authorizedForSecure": { "type": "boolean" },
+        "followedRooms": { "type": "array", "items": { "type": "string" } },
+        "following": { "type": "array", "items": { "type": "string" } },
+        "followersCount": { "type": "number" },
+        "friendCode": { "type": "string" },
+        "profileUpdateCount": { "type": "number" },
+        "lastProfileUpdateReset": { "type": "string", "format": "date-time" },
+        "mainframeId": { "type": "string" }
+      },
+      "required": ["uid", "role", "displayName", "friendCode", "mainframeId"]
+    },
+    "FriendRequest": {
+      "title": "FriendRequest",
+      "description": "A request to be friends between users.",
+      "type": "object",
+      "properties": {
+        "fromUid": { "type": "string" },
+        "fromName": { "type": "string" },
+        "toUid": { "type": "string" },
+        "status": { "type": "string", "enum": ["pending", "accepted", "declined"] },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["fromUid", "toUid", "status"]
+    },
+    "Achievement": {
+      "title": "Achievement",
+      "description": "A badge or milestone a user can earn.",
+      "type": "object",
+      "properties": {
+        "title": { "type": "string" },
+        "description": { "type": "string" },
+        "icon": { "type": "string" },
+        "imageUrl": { "type": "string" }
+      },
+      "required": ["title", "description", "icon"]
+    },
+    "AchievementToken": {
+      "title": "AchievementToken",
+      "description": "A redeemable code for an achievement.",
+      "type": "object",
+      "properties": {
+        "achievementId": { "type": "string" },
+        "code": { "type": "string" },
+        "isRedeemed": { "type": "boolean" },
+        "redeemedBy": { "type": "string" },
+        "redeemedAt": { "type": "string", "format": "date-time" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["achievementId", "code", "isRedeemed"]
+    },
+    "ChatRoom": {
+      "title": "ChatRoom",
+      "description": "A room for real-time messaging.",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string" },
+        "createdBy": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "isOfficial": { "type": "boolean" },
+        "isLocked": { "type": "boolean" }
+      },
+      "required": ["name", "createdBy"]
+    },
+    "ChatMessage": {
+      "title": "ChatMessage",
+      "description": "A message within a chat room.",
+      "type": "object",
+      "properties": {
+        "roomId": { "type": "string" },
+        "userId": { "type": "string" },
+        "userName": { "type": "string" },
+        "userPhotoURL": { "type": "string" },
+        "text": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "isEdited": { "type": "boolean" }
+      },
+      "required": ["roomId", "userId", "userName", "text"]
+    },
+    "ForumPost": {
+      "title": "ForumPost",
+      "description": "A post in the public forum.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "userName": { "type": "string" },
+        "userPhotoURL": { "type": "string" },
+        "title": { "type": "string" },
+        "content": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "likes": { "type": "number" },
+        "isEdited": { "type": "boolean" },
+        "imageUrl": { "type": "string" }
+      },
+      "required": ["userId", "userName", "title", "content", "likes"]
+    },
+    "OfficialParticipant": {
+      "title": "OfficialParticipant",
+      "description": "A recognized PSI participant with social links.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "socialLinks": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "platform": { "type": "string" },
+              "url": { "type": "string" }
+            }
+          }
+        },
+        "addedBy": { "type": "string" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "socialLinks", "addedBy"]
+    },
+    "ForumLike": {
+      "title": "ForumLike",
+      "description": "A like on a forum post.",
+      "type": "object",
+      "properties": {
+        "postId": { "type": "string" },
+        "userId": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["postId", "userId"]
+    },
+    "ForumComment": {
+      "title": "ForumComment",
+      "description": "A comment on a forum post.",
+      "type": "object",
+      "properties": {
+        "postId": { "type": "string" },
+        "userId": { "type": "string" },
+        "userName": { "type": "string" },
+        "userPhotoURL": { "type": "string" },
+        "text": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["postId", "userId", "userName", "text"]
+    },
+    "Notification": {
+      "title": "Notification",
+      "description": "A system notification for a user.",
+      "type": "object",
+      "properties": {
+        "toUid": { "type": "string" },
+        "fromUid": { "type": "string" },
+        "fromDisplayName": { "type": "string" },
+        "fromPhotoURL": { "type": "string" },
+        "type": { "type": "string", "enum": ["friend_request", "post_like", "post_comment"] },
+        "postId": { "type": "string" },
+        "postTitle": { "type": "string" },
+        "status": { "type": "string", "enum": ["pending", "accepted", "declined", "read"] },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["toUid", "fromUid", "fromDisplayName", "type", "status"]
+    },
+    "GlobalAnnouncement": {
+      "title": "GlobalAnnouncement",
+      "description": "A message broadcast to all users by an admin.",
+      "type": "object",
+      "properties": {
+        "text": { "type": "string" },
+        "type": { "type": "string", "enum": ["info", "warning", "critical"] },
+        "active": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "createdBy": { "type": "string" }
+      },
+      "required": ["text", "type", "active", "createdBy"]
+    },
+    "GoldenTicket": {
+      "title": "GoldenTicket",
+      "description": "Emitted golden train ticket to ÉDEN from the public facade.",
+      "type": "object",
+      "properties": {
+        "ticketId": { "type": "string" },
+        "minecraftNick": { "type": "string" },
+        "uuid": { "type": "string" },
+        "carriage": { "type": "string" },
+        "seat": { "type": "string" },
+        "destination": { "type": "string" },
+        "imageMode": { "type": "string", "enum": ["head", "body", "custom"] },
+        "issuedDate": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ticketId", "minecraftNick", "carriage", "seat", "destination", "imageMode"]
+    },
+    "ArgProgress": {
+      "title": "ArgProgress",
+      "description": "Per-user ARG progression tracking.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string" },
+        "displayName": { "type": "string" },
+        "email": { "type": "string" },
+        "facadeBreached": { "type": "boolean" },
+        "facadeBreachedAt": { "type": "string", "format": "date-time" },
+        "solvedEnigmas": { "type": "array", "items": { "type": "string" } },
+        "solvedEnigmaNames": { "type": "array", "items": { "type": "string" } },
+        "solvedCount": { "type": "number" },
+        "lastSolvedAt": { "type": "string", "format": "date-time" },
+        "lastTicketId": { "type": "string" },
+        "lastActivityAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "solvedEnigmas", "solvedCount"]
+    }
+  },
+  "firestore": {
+    "files": { "schema": "FileItem", "description": "Terminal filesystem items." },
+    "users": { "schema": "UserProfile", "description": "User profiles and metadata." },
+    "friend_requests": { "schema": "FriendRequest", "description": "Pending friend requests." },
+    "achievements": { "schema": "Achievement", "description": "Available achievements." },
+    "achievement_tokens": { "schema": "AchievementToken", "description": "Redeemable achievement codes." },
+    "chat_rooms": { "schema": "ChatRoom", "description": "Chat channels." },
+    "chat_messages": { "schema": "ChatMessage", "description": "Messages in chat channels." },
+    "forum_posts": { "schema": "ForumPost", "description": "Public forum discussions." },
+    "forum_likes": { "schema": "ForumLike", "description": "Likes on forum posts." },
+    "forum_comments": { "schema": "ForumComment", "description": "Comments on forum posts." },
+    "notifications": { "schema": "Notification", "description": "User notifications." },
+    "official_participants": { "schema": "OfficialParticipant", "description": "Verified PSI personnel." },
+    "announcements": { "schema": "GlobalAnnouncement", "description": "Global system broadcasts." },
+    "tickets": { "schema": "GoldenTicket", "description": "Emitted golden train tickets." },
+    "arg_progress": { "schema": "ArgProgress", "description": "Player ARG progression records." }
+  }
+}
