@@ -103,7 +103,7 @@ import {
   setVintageRadioFilterEnabled,
   stopActiveRadio,
   syncAmbientState,
-  useAmbientSound,
+  unlockAudioEngine,
   useSoundMuted,
 } from './utils/soundEngine';
 import { resolveAudioSourceUrl, type AudioAssetRef } from './utils/audioAssetStore';
@@ -585,7 +585,6 @@ export default function App() {
   const outputTimerRef = useRef<number | null>(null);
   const isAdmin = Boolean(profile?.role === 'admin' || isUserAdmin(user?.email));
   const [isMuted, toggleMute] = useSoundMuted();
-  const [ambientOn, toggleAmbient] = useAmbientSound();
   const last0301DateRef = useRef<string>('');
   const lastAmbientEventIdxRef = useRef<number>(-1);
   const [tickets, setTickets] = useState<GoldenTicketRecord[]>([]);
@@ -943,15 +942,18 @@ export default function App() {
     }
   };
 
-  // Sync ambient station hum once the terminal boots & resume on first interaction
+  // Keep immutable vintage mainframe ambient hum running continuously & unlock on first gesture
   useEffect(() => {
-    if (!hasUnlockedFacade || !bootSequenceDone) return;
     syncAmbientState();
     const resumeOnGesture = () => {
-      syncAmbientState();
+      unlockAudioEngine();
     };
     window.addEventListener('pointerdown', resumeOnGesture, { once: true });
-    return () => window.removeEventListener('pointerdown', resumeOnGesture);
+    window.addEventListener('keydown', resumeOnGesture, { once: true });
+    return () => {
+      window.removeEventListener('pointerdown', resumeOnGesture);
+      window.removeEventListener('keydown', resumeOnGesture);
+    };
   }, [hasUnlockedFacade, bootSequenceDone]);
 
   // Subtle 03:01 dispatch event + rare station telemetry murmurs
@@ -3974,26 +3976,43 @@ export default function App() {
   }
 
   return (
-    <div className={`h-[100dvh] w-full bg-[#090b09] p-1 sm:p-3 md:p-5 flex items-center justify-center overflow-hidden font-mono ${terminalGlitchPulse ? 'psi-glitch-active' : ''}`}>
-      {/* Physical CRT Monitor Outer Frame */}
-      <div className="w-full h-full max-w-[1440px] bg-zinc-900 border-2 md:border-[12px] border-zinc-800 rounded-md md:rounded-[26px] shadow-[0_24px_80px_rgba(0,0,0,0.95),inset_0_1px_0_rgba(255,255,255,0.06)] flex flex-col overflow-hidden relative">
-        {/* CRT Glass Screen */}
+    <div
+      onPointerDown={() => unlockAudioEngine()}
+      className={`h-[100dvh] w-full bg-[#060807] p-1 sm:p-3 md:p-5 flex items-center justify-center overflow-hidden font-mono ${terminalGlitchPulse ? 'psi-glitch-active' : ''}`}
+    >
+      {/* Physical 1977 CRT Monitor Outer Housing */}
+      <div
+        className={`w-full h-full max-w-[1440px] border-2 md:border-[12px] rounded-md md:rounded-[28px] flex flex-col overflow-hidden relative ${
+          crtTheme === 'amber'
+            ? 'crt-monitor-housing-amber border-[#2c241b]'
+            : 'crt-monitor-housing border-zinc-800/95'
+        }`}
+      >
+        {/* Recessed CRT Glass Screen */}
         <div
           data-crt-theme={crtTheme}
-          className={`flex-1 min-h-0 bg-black text-green-500 font-mono p-2 sm:p-5 md:p-7 selection:bg-green-500 selection:text-black overflow-hidden flex flex-col relative rounded-sm md:rounded-[20px] md:m-2 ${
-            crtTheme === 'amber' ? 'crt-monitor-frame-amber' : 'crt-monitor-frame crt-phosphor-glow'
+          className={`flex-1 min-h-0 text-green-500 font-mono p-2 sm:p-5 md:p-7 selection:bg-green-500 selection:text-black overflow-hidden flex flex-col relative rounded-sm md:rounded-[20px] md:m-2 ${
+            crtTheme === 'amber' ? 'crt-monitor-frame-amber crt-amber-glow' : 'crt-monitor-frame crt-phosphor-glow'
           }`}
         >
-          {/* CRT Scanline, Curved Edge Vignette & Soft Reflection Overlays */}
-          <div className="absolute inset-0 pointer-events-none z-50 opacity-[0.04] crt-overlay rounded-sm md:rounded-[20px]" />
-          <div className={`absolute inset-0 pointer-events-none z-50 rounded-sm md:rounded-[20px] ${crtTheme === 'amber' ? 'crt-edge-vignette-amber' : 'crt-edge-vignette'}`} />
-          <div className="absolute inset-0 pointer-events-none z-40 crt-glass-reflection rounded-sm md:rounded-[20px]" />
-          <div className="absolute inset-0 pointer-events-none z-40 opacity-[0.01] animate-flicker bg-green-200 rounded-sm md:rounded-[20px]" />
-          <div className="absolute inset-0 pointer-events-none z-40 overflow-hidden rounded-sm md:rounded-[20px]">
-            <div className="absolute inset-0 bg-[url('https://grainy-gradients.vercel.app/noise.svg')] opacity-[0.02]" />
-            <div className="absolute top-0 left-0 w-full h-[15%] bg-white/[0.02] blur-2xl animate-static-wave overflow-hidden" />
-            <div className="absolute top-0 left-0 w-full h-[2px] bg-white/[0.06] animate-static-line" />
-            <div className="absolute top-0 left-0 w-full h-1 bg-green-500/[0.06] animate-scanline opacity-20" />
+          {/* Authentic CRT Raster Scanlines, Aperture Grille, Micro-Grain & Curved Glass Reflections */}
+          <div className="absolute inset-0 pointer-events-none z-40 opacity-[0.38] crt-overlay rounded-sm md:rounded-[20px]" />
+          <div
+            className={`absolute inset-0 pointer-events-none z-40 rounded-sm md:rounded-[20px] ${
+              crtTheme === 'amber' ? 'crt-glass-reflection-amber' : 'crt-glass-reflection'
+            }`}
+          />
+          <div
+            className={`absolute inset-0 pointer-events-none z-40 rounded-sm md:rounded-[20px] ${
+              crtTheme === 'amber' ? 'crt-edge-vignette-amber' : 'crt-edge-vignette'
+            }`}
+          />
+          <div className="absolute inset-0 pointer-events-none z-30 opacity-[0.012] animate-flicker bg-green-200 rounded-sm md:rounded-[20px]" />
+          <div className="absolute inset-0 pointer-events-none z-30 overflow-hidden rounded-sm md:rounded-[20px]">
+            <div className="absolute inset-0 crt-noise-texture opacity-[0.032]" />
+            <div className="absolute top-0 left-0 w-full h-[14%] bg-white/[0.018] blur-2xl animate-static-wave" />
+            <div className="absolute top-0 left-0 w-full h-[2px] bg-white/[0.045] animate-static-line" />
+            <div className="absolute top-0 left-0 w-full h-[3px] bg-green-400/[0.055] animate-scanline" />
           </div>
 
       {/* Hidden File Input for Admin Uploads */}
@@ -4013,10 +4032,23 @@ export default function App() {
         accept="image/*"
       />
       
-      {/* PSI Branding Background */}
-      <div className="fixed bottom-4 right-4 sm:bottom-8 sm:right-8 opacity-5 pointer-events-none select-none z-0 flex flex-col items-end">
-        <PsiTridentIcon className="w-24 h-24 sm:w-48 sm:h-48 text-green-500 mb-2 sm:mb-4" />
-        <div className="text-[60px] sm:text-[120px] font-bold leading-none tracking-tighter">PSI</div>
+      {/* Etched PSI Phosphor Watermark — anchored inside CRT glass so it never clips or clashes with overlay */}
+      <div
+        aria-hidden="true"
+        className="absolute bottom-5 right-5 sm:bottom-9 sm:right-9 pointer-events-none select-none z-[1] flex flex-col items-end opacity-[0.065]"
+      >
+        <div className="border border-green-500/40 p-2.5 sm:p-4 flex flex-col items-center gap-1.5 sm:gap-2">
+          <PsiTridentIcon className="w-16 h-16 sm:w-28 sm:h-28 text-green-400" />
+          <div
+            className="text-3xl sm:text-6xl font-black leading-none tracking-[0.28em] text-green-400 pl-[0.28em]"
+            style={{ fontFamily: 'var(--font-display)' }}
+          >
+            PSI
+          </div>
+          <div className="text-[7px] sm:text-[9px] font-mono tracking-[0.34em] uppercase text-green-400/80 border-t border-green-500/35 pt-1 w-full text-center">
+            EST. 1977 // MK-IV
+          </div>
+        </div>
       </div>
       
       {/* Header */}
@@ -4113,27 +4145,13 @@ export default function App() {
             </div>
             <button
               type="button"
-              onClick={() => {
-                playClick();
-                toggleAmbient();
-              }}
-              aria-label={ambientOn ? 'Desligar som ambiente da estação' : 'Ligar som ambiente da estação'}
-              title={ambientOn ? 'Som ambiente da estação: LIGADO' : 'Som ambiente da estação: DESLIGADO'}
-              aria-pressed={ambientOn}
-              className={`flex items-center gap-1 px-2 py-1.5 border text-[8px] sm:text-[9px] font-bold tracking-wider uppercase transition-colors shrink-0 cursor-pointer ${
-                ambientOn && !isMuted
-                  ? 'border-green-400 bg-green-900/40 text-green-200'
-                  : 'border-green-900/60 text-green-600 hover:border-green-500 hover:text-green-300'
-              }`}
-            >
-              <Radio className={`w-3 h-3 ${ambientOn && !isMuted ? 'animate-pulse' : 'opacity-60'}`} />
-              <span className="hidden xs:inline">{ambientOn && !isMuted ? 'AMB:ON' : 'AMB'}</span>
-            </button>
-            <button
-              type="button"
               onClick={toggleMute}
-              aria-label={isMuted ? 'Ativar som' : 'Silenciar som'}
-              title={isMuted ? 'Ativar efeitos sonoros' : 'Silenciar efeitos sonoros'}
+              aria-label={isMuted ? 'Ativar rádio e efeitos' : 'Silenciar rádio e efeitos'}
+              title={
+                isMuted
+                  ? 'Ativar rádio e efeitos sonoros'
+                  : 'Silenciar rádio e efeitos sonoros (som ambiente permanece ativo)'
+              }
               className="flex items-center justify-center p-1.5 sm:px-2.5 sm:py-1.5 border border-green-900/60 text-green-500 hover:border-green-400 hover:bg-green-950/30 transition-colors shrink-0 cursor-pointer"
             >
               {isMuted ? <VolumeX className="w-3.5 h-3.5 opacity-60" /> : <Volume2 className="w-3.5 h-3.5" />}
@@ -4315,9 +4333,7 @@ export default function App() {
                       open={radioStripOpen}
                       onClose={() => setRadioStripOpen(false)}
                       radioState={activeRadioState}
-                      ambientOn={ambientOn}
                       isMuted={isMuted}
-                      onToggleAmbient={toggleAmbient}
                       onToggleMute={toggleMute}
                       onTunePreset={(freq) => void executeCommand(`freq ${freq}`)}
                       onStopRadio={() => void executeCommand('freq parar')}
@@ -4619,9 +4635,9 @@ export default function App() {
                     </form>
                   ) : (
                     <div className="flex flex-col gap-1.5 sm:gap-2">
-                      {/* Barra de atalhos rápidos do terminal */}
+                      {/* Barra de atalhos rápidos do terminal (apenas mobile) */}
                       <div
-                        className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5"
+                        className="flex md:hidden items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5"
                         aria-label="Atalhos rápidos do terminal"
                       >
                         {(() => {
@@ -5366,7 +5382,7 @@ export default function App() {
               exit={{ scale: 0.9, opacity: 0, y: 20 }}
               className="w-full max-w-md bg-black border-2 border-green-500 p-8 relative shadow-[0_0_100px_rgba(0,255,0,0.15)] overflow-hidden"
             >
-              <div className="absolute inset-0 pointer-events-none crt-overlay opacity-30" />
+              <div className="absolute inset-0 pointer-events-none crt-overlay opacity-[0.18]" />
               
               <button 
                 onClick={() => setPreviewUser(null)}
@@ -5418,71 +5434,12 @@ export default function App() {
         }}
       />
 
-      {/* CRT Flicker Overlay */}
-      <div className="fixed inset-0 pointer-events-none z-40 bg-black opacity-[0.02] animate-pulse" />
-      
-      <style>{`
-        @keyframes static-wave {
-          0% { transform: translateY(-100%); opacity: 0; }
-          10% { opacity: 0.1; }
-          50% { opacity: 0.05; }
-          90% { opacity: 0.1; }
-          100% { transform: translateY(100vh); opacity: 0; }
-        }
-        @keyframes static-line {
-          0% { transform: translateY(-100%); opacity: 0; }
-          50% { opacity: 0.2; }
-          100% { transform: translateY(100vh); opacity: 0; }
-        }
-        .animate-static-wave {
-          animation: static-wave 12s linear infinite;
-        }
-        .animate-static-line {
-          animation: static-line 7s linear infinite;
-        }
-        @keyframes jitter {
-          0% { transform: translateX(0); }
-          25% { transform: translateX(0.5px); }
-          50% { transform: translateX(-0.5px); }
-          75% { transform: translateX(0); }
-          100% { transform: translateX(0); }
-        }
-        .md\:animate-jitter {
-          @media (min-width: 768px) {
-            animation: jitter 5s infinite;
-          }
-        }
-        @keyframes flicker {
-          0% { opacity: 0.02; }
-          5% { opacity: 0.01; }
-          10% { opacity: 0.03; }
-          15% { opacity: 0.02; }
-          25% { opacity: 0.01; }
-          30% { opacity: 0.04; }
-          100% { opacity: 0.02; }
-        }
-        .animate-flicker {
-          animation: flicker 0.15s infinite;
-        }
-        .custom-scrollbar::-webkit-scrollbar {
-          width: 4px;
-        }
-        .custom-scrollbar::-webkit-scrollbar-track {
-          background: #000;
-        }
-        .custom-scrollbar::-webkit-scrollbar-thumb {
-          background: #065f46;
-        }
-        .custom-scrollbar::-webkit-scrollbar-thumb:hover {
-          background: #059669;
-        }
-      `}</style>
         </div>
         {/* Physical CRT Monitor Bottom Chin with Status LEDs */}
-        <div className="shrink-0 bg-zinc-900 px-3 sm:px-5 py-1 md:py-1.5 flex items-center justify-between border-t border-zinc-800 text-[8px] sm:text-[9px] text-zinc-500 uppercase tracking-[0.22em] select-none">
+        <div className="shrink-0 bg-zinc-900/95 px-3 sm:px-5 py-1 md:py-1.5 flex items-center justify-between border-t border-zinc-800 text-[8px] sm:text-[9px] text-zinc-500 uppercase tracking-[0.22em] select-none">
           <span className="font-bold text-zinc-400">PSI // MK-IV</span>
           <div className="flex items-center gap-3 sm:gap-4">
-            <span className="hidden xs:inline text-zinc-600">CRT P31</span>
+            <span className="hidden xs:inline text-zinc-600">CRT {CRT_THEME_META[crtTheme].mode}</span>
             <span className="flex items-center gap-1.5">
               <span
                 className={`w-2 h-2 rounded-full transition-colors ${

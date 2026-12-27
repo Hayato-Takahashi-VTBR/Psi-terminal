@@ -74,8 +74,7 @@ export const useSoundMuted = (): [boolean, () => void] => {
   return [muted, () => toggleSoundMuted()];
 };
 
-const getAudioContext = (): AudioContext | null => {
-  if (isSoundMuted()) return null;
+const ensureAudioCtxInstance = (): AudioContext | null => {
   if (typeof window === 'undefined') return null;
   try {
     if (!audioCtx) {
@@ -83,26 +82,61 @@ const getAudioContext = (): AudioContext | null => {
       if (!Ctx) return null;
       audioCtx = new Ctx();
     }
-    if (audioCtx.state === 'suspended') {
-      audioCtx.resume().catch(() => {});
-    }
     return audioCtx;
   } catch {
     return null;
   }
 };
 
-const getRunningAudioContext = (): AudioContext | null => {
-  if (isSoundMuted() || typeof window === 'undefined') return null;
+/** Context that ignores mute — strictly reserved for unmutable boot sequence & ambient mainframe hum. */
+const getForceAudioContext = (): AudioContext | null => {
+  const ctx = ensureAudioCtxInstance();
+  if (!ctx) return null;
   try {
-    if (!audioCtx) return null;
-    if (audioCtx.state === 'suspended') {
-      audioCtx.resume().catch(() => {});
+    if (ctx.state === 'suspended') {
+      ctx.resume().catch(() => {});
     }
-    return audioCtx.state === 'running' ? audioCtx : null;
+    return ctx;
   } catch {
     return null;
   }
+};
+
+const getForceRunningAudioContext = (): AudioContext | null => {
+  const ctx = ensureAudioCtxInstance();
+  if (!ctx) return null;
+  try {
+    if (ctx.state === 'suspended') {
+      ctx.resume().catch(() => {});
+    }
+    return ctx.state === 'running' ? ctx : null;
+  } catch {
+    return null;
+  }
+};
+
+/** Unlocks Web Audio on the first user gesture and guarantees the immutable ambient hum starts. */
+export const unlockAudioEngine = (): void => {
+  const ctx = getForceAudioContext();
+  if (ctx && ctx.state === 'suspended') {
+    ctx
+      .resume()
+      .then(() => {
+        syncAmbientState();
+      })
+      .catch(() => {});
+  }
+  syncAmbientState();
+};
+
+const getAudioContext = (): AudioContext | null => {
+  if (isSoundMuted()) return null;
+  return getForceAudioContext();
+};
+
+const getRunningAudioContext = (): AudioContext | null => {
+  if (isSoundMuted()) return null;
+  return getForceRunningAudioContext();
 };
 
 /** Cached 1.5s white noise buffer sliced with random offsets for organic mechanical transients. */
@@ -483,16 +517,13 @@ const scheduleBootChime = (ctx: AudioContext): void => {
 
 /**
  * Authentic 1977 CRT power switch, degauss coil hum & relay POST startup.
+ * Boot audio is intentionally unmutable so opening the terminal always carries its hardware signature.
  */
 export const playBootSound = (allowDeferredResume = false): boolean => {
-  if (isSoundMuted() || typeof window === 'undefined') return false;
+  if (typeof window === 'undefined') return false;
   try {
-    if (!audioCtx) {
-      const Ctx = window.AudioContext || (window as any).webkitAudioContext;
-      if (!Ctx) return false;
-      audioCtx = new Ctx();
-    }
-    const ctx = audioCtx;
+    const ctx = ensureAudioCtxInstance();
+    if (!ctx) return false;
     if (ctx.state === 'running') {
       scheduleBootChime(ctx);
       return true;
@@ -505,7 +536,7 @@ export const playBootSound = (allowDeferredResume = false): boolean => {
       ctx
         .resume()
         .then(() => {
-          if (!isSoundMuted() && ctx.state === 'running') {
+          if (ctx.state === 'running') {
             scheduleBootChime(ctx);
           }
         })
@@ -518,20 +549,20 @@ export const playBootSound = (allowDeferredResume = false): boolean => {
   }
 };
 
-/** Subtle CRT degauss coil thump & warm tube filament hiss. */
+/** Subtle CRT degauss coil thump & warm tube filament hiss (unmutable during boot). */
 export const playCrtWarmup = (): void => {
-  const ctx = getRunningAudioContext();
+  const ctx = getForceRunningAudioContext();
   if (!ctx) return;
   const now = ctx.currentTime;
 
-  scheduleBodyThud(ctx, now, 110, 36, 0.28, 0.065, 'sine');
-  scheduleNoiseTransient(ctx, now, 0.024, 900, 1.5, 0.026);
-  scheduleNoiseTransient(ctx, now + 0.05, 0.85, 340, 0.8, 0.009, 'lowpass');
+  scheduleBodyThud(ctx, now, 110, 36, 0.28, 0.068, 'sine');
+  scheduleNoiseTransient(ctx, now, 0.024, 900, 1.5, 0.028);
+  scheduleNoiseTransient(ctx, now + 0.05, 0.85, 340, 0.8, 0.011, 'lowpass');
 };
 
-/** Warm chassis-filtered single 1977 terminal POST tone. */
+/** Warm chassis-filtered single 1977 terminal POST tone (unmutable during boot). */
 export const playPostBeep = (): void => {
-  const ctx = getRunningAudioContext();
+  const ctx = getForceRunningAudioContext();
   if (!ctx) return;
   const now = ctx.currentTime;
 
@@ -546,8 +577,8 @@ export const playPostBeep = (): void => {
   osc.frequency.setValueAtTime(760, now);
 
   gain.gain.setValueAtTime(0.0001, now);
-  gain.gain.linearRampToValueAtTime(0.036, now + 0.01);
-  gain.gain.setValueAtTime(0.034, now + 0.12);
+  gain.gain.linearRampToValueAtTime(0.038, now + 0.01);
+  gain.gain.setValueAtTime(0.035, now + 0.12);
   gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.17);
 
   osc.connect(gain);
@@ -557,8 +588,8 @@ export const playPostBeep = (): void => {
 };
 
 /** Realistic magnetic disk head stepper click (single or subtle micro-double step). */
-export const playDiskSeek = (): void => {
-  const ctx = getRunningAudioContext();
+export const playDiskSeek = (force = false): void => {
+  const ctx = force ? getForceRunningAudioContext() : getRunningAudioContext();
   if (!ctx) return;
   const now = ctx.currentTime;
 
@@ -573,12 +604,12 @@ export const playDiskSeek = (): void => {
 };
 
 /** Soft electromechanical counter tick used while memory check advances. */
-export const playMemoryTick = (): void => {
-  const ctx = getRunningAudioContext();
+export const playMemoryTick = (force = false): void => {
+  const ctx = force ? getForceRunningAudioContext() : getRunningAudioContext();
   if (!ctx) return;
   const now = ctx.currentTime;
 
-  scheduleNoiseTransient(ctx, now, 0.007, 1900 + Math.random() * 500, 2.6, 0.012);
+  scheduleNoiseTransient(ctx, now, 0.007, 1900 + Math.random() * 500, 2.6, 0.013);
 };
 
 /* -------------------------------------------------------------------------- */
@@ -587,21 +618,28 @@ export const playMemoryTick = (): void => {
 
 const AMBIENT_STORAGE_KEY = 'psi_ambient_on';
 const AMBIENT_EVENT = 'psi:ambient-change';
+const AMBIENT_DUCK_EVENT = 'psi:ambient-duck-change';
 const AMBIENT_VOL_KEY = 'psi_ambient_volume';
 const AMBIENT_VOL_EVENT = 'psi:ambient-volume-change';
 const RADIO_VOL_KEY = 'psi_radio_volume';
 const RADIO_VOL_EVENT = 'psi:radio-volume-change';
 
+const AMBIENT_DEFAULT_VOLUME = 85;
+const AMBIENT_MIN_VOLUME = 45;
+const DUCKED_AMBIENT_SCALAR = 0.16;
+
 const clampVolume = (v: number): number => Math.max(0, Math.min(100, Math.round(v)));
+const clampAmbientVolume = (v: number): number =>
+  Math.max(AMBIENT_MIN_VOLUME, Math.min(100, Math.round(v)));
 
 export const getAmbientVolume = (): number => {
   try {
     const raw = localStorage.getItem(AMBIENT_VOL_KEY);
-    if (raw === null) return 75;
+    if (raw === null) return AMBIENT_DEFAULT_VOLUME;
     const parsed = Number(raw);
-    return Number.isFinite(parsed) ? clampVolume(parsed) : 75;
+    return Number.isFinite(parsed) ? clampAmbientVolume(parsed) : AMBIENT_DEFAULT_VOLUME;
   } catch {
-    return 75;
+    return AMBIENT_DEFAULT_VOLUME;
   }
 };
 
@@ -621,6 +659,7 @@ interface AmbientNodes {
   hum60: OscillatorNode;
   hum120: OscillatorNode;
   hum180: OscillatorNode;
+  hum240: OscillatorNode;
   vent: AudioBufferSourceNode;
   hiss: AudioBufferSourceNode;
   tickTimer: number | null;
@@ -633,28 +672,108 @@ let activeRadioEndTimer: number | null = null;
 let activeRadioAudio: HTMLAudioElement | null = null;
 let customAmbientUrl: string | null = null;
 let customAmbientAudio: HTMLAudioElement | null = null;
+let customAmbientFadeTimer: number | null = null;
+let isAmbientDucked = false;
 
-const getRadioGainScalar = (): number => (getRadioVolume() / 100);
-const getAmbientGainScalar = (): number => (getAmbientVolume() / 100);
+const getRadioGainScalar = (): number => getRadioVolume() / 100;
+const getAmbientGainScalar = (): number => getAmbientVolume() / 100;
+const getEffectiveAmbientGain = (): number =>
+  Math.max(0.0001, getAmbientGainScalar() * (isAmbientDucked ? DUCKED_AMBIENT_SCALAR : 1));
 
-export const setAmbientVolume = (percent: number): void => {
-  const clamped = clampVolume(percent);
-  try {
-    localStorage.setItem(AMBIENT_VOL_KEY, String(clamped));
-  } catch {
-    // ignore storage errors
+const fadeCustomAmbientTo = (target: number, durationMs = 280): void => {
+  if (!customAmbientAudio) return;
+  if (customAmbientFadeTimer !== null) {
+    window.clearInterval(customAmbientFadeTimer);
+    customAmbientFadeTimer = null;
   }
+  const el = customAmbientAudio;
+  const clampedTarget = Math.max(0, Math.min(1, target));
+  const start = el.volume;
+  const diff = clampedTarget - start;
+  if (Math.abs(diff) < 0.005) {
+    el.volume = clampedTarget;
+    return;
+  }
+  const steps = Math.max(4, Math.round(durationMs / 25));
+  let step = 0;
+  customAmbientFadeTimer = window.setInterval(() => {
+    if (customAmbientAudio !== el) {
+      if (customAmbientFadeTimer !== null) {
+        window.clearInterval(customAmbientFadeTimer);
+        customAmbientFadeTimer = null;
+      }
+      return;
+    }
+    step += 1;
+    const progress = Math.min(1, step / steps);
+    el.volume = Math.max(0, Math.min(1, start + diff * progress));
+    if (progress >= 1 && customAmbientFadeTimer !== null) {
+      window.clearInterval(customAmbientFadeTimer);
+      customAmbientFadeTimer = null;
+    }
+  }, 25);
+};
+
+/** Smoothly lowers ambient mainframe hum while music/radio/tapes play, and restores when stopped. */
+const updateAmbientDucking = (): void => {
+  const shouldDuck = Boolean(
+    !isSoundMuted() && (activeRadioAudio || activeRadioStop || activeRadioEndTimer !== null)
+  );
+  if (shouldDuck !== isAmbientDucked) {
+    isAmbientDucked = shouldDuck;
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent(AMBIENT_DUCK_EVENT, { detail: shouldDuck }));
+    }
+  }
+  const target = getEffectiveAmbientGain();
   if (ambientNodes && audioCtx) {
     try {
       const now = audioCtx.currentTime;
       ambientNodes.master.gain.cancelScheduledValues(now);
-      ambientNodes.master.gain.setTargetAtTime(Math.max(0.0001, clamped / 100), now, 0.04);
+      ambientNodes.master.gain.setTargetAtTime(target, now, shouldDuck ? 0.14 : 0.48);
     } catch {
       // ignore audio errors
     }
   }
   if (customAmbientAudio) {
-    customAmbientAudio.volume = clamped / 100;
+    fadeCustomAmbientTo(target, shouldDuck ? 180 : 520);
+  }
+};
+
+export const useAmbientDucked = (): boolean => {
+  const [ducked, setDucked] = useState<boolean>(() => isAmbientDucked);
+
+  useEffect(() => {
+    const handler = (e: Event) => {
+      const detail = (e as CustomEvent<boolean>).detail;
+      setDucked(typeof detail === 'boolean' ? detail : isAmbientDucked);
+    };
+    window.addEventListener(AMBIENT_DUCK_EVENT, handler);
+    return () => window.removeEventListener(AMBIENT_DUCK_EVENT, handler);
+  }, []);
+
+  return ducked;
+};
+
+export const setAmbientVolume = (percent: number): void => {
+  const clamped = clampAmbientVolume(percent);
+  try {
+    localStorage.setItem(AMBIENT_VOL_KEY, String(clamped));
+  } catch {
+    // ignore storage errors
+  }
+  const target = getEffectiveAmbientGain();
+  if (ambientNodes && audioCtx) {
+    try {
+      const now = audioCtx.currentTime;
+      ambientNodes.master.gain.cancelScheduledValues(now);
+      ambientNodes.master.gain.setTargetAtTime(target, now, 0.05);
+    } catch {
+      // ignore audio errors
+    }
+  }
+  if (customAmbientAudio) {
+    fadeCustomAmbientTo(target, 120);
   }
   window.dispatchEvent(new CustomEvent(AMBIENT_VOL_EVENT, { detail: clamped }));
 };
@@ -714,7 +833,7 @@ export const useRadioVolume = (): [number, (percent: number) => void] => {
   return [volume, setRadioVolume];
 };
 
-/** Stops any currently playing radio stream cleanly. */
+/** Stops any currently playing radio stream cleanly and restores ambient volume. */
 export const stopActiveRadio = (): void => {
   if (activeRadioEndTimer !== null) {
     window.clearTimeout(activeRadioEndTimer);
@@ -750,15 +869,11 @@ export const stopActiveRadio = (): void => {
       // ignore cleanup errors
     }
   }
+  updateAmbientDucking();
 };
 
-export const isAmbientEnabled = (): boolean => {
-  try {
-    return localStorage.getItem(AMBIENT_STORAGE_KEY) === 'true';
-  } catch {
-    return false;
-  }
-};
+/** Ambient vintage computer sound is immutable and always active. */
+export const isAmbientEnabled = (): boolean => true;
 
 const createWarmNoiseBuffer = (ctx: AudioContext, durationSec = 4): AudioBuffer => {
   const length = Math.floor(ctx.sampleRate * durationSec);
@@ -775,8 +890,11 @@ const createWarmNoiseBuffer = (ctx: AudioContext, durationSec = 4): AudioBuffer 
 };
 
 const startAmbientNodes = (): void => {
-  if (ambientNodes) return;
-  const ctx = getAudioContext();
+  if (ambientNodes) {
+    updateAmbientDucking();
+    return;
+  }
+  const ctx = getForceAudioContext();
   if (!ctx) return;
 
   const now = ctx.currentTime;
@@ -784,17 +902,18 @@ const startAmbientNodes = (): void => {
   master.gain.setValueAtTime(0.0001, now);
   master.connect(ctx.destination);
 
-  // Stronger mains transformer hum (60 Hz + 120 Hz + subtle 180 Hz so small speakers reproduce it)
+  // Noticeable warm 1977 mainframe transformer hum (60 / 120 / 180 / 240 Hz)
+  // Harmonics ensure presence even on laptop/mobile speakers without clipping.
   const humFilter = ctx.createBiquadFilter();
   humFilter.type = 'lowpass';
-  humFilter.frequency.setValueAtTime(240, now);
+  humFilter.frequency.setValueAtTime(320, now);
   humFilter.connect(master);
 
   const hum60 = ctx.createOscillator();
   hum60.type = 'sine';
   hum60.frequency.setValueAtTime(60, now);
   const hum60Gain = ctx.createGain();
-  hum60Gain.gain.setValueAtTime(0.032, now);
+  hum60Gain.gain.setValueAtTime(0.056, now);
   hum60.connect(hum60Gain);
   hum60Gain.connect(humFilter);
   hum60.start(now);
@@ -803,7 +922,7 @@ const startAmbientNodes = (): void => {
   hum120.type = 'triangle';
   hum120.frequency.setValueAtTime(120, now);
   const hum120Gain = ctx.createGain();
-  hum120Gain.gain.setValueAtTime(0.015, now);
+  hum120Gain.gain.setValueAtTime(0.032, now);
   hum120.connect(hum120Gain);
   hum120Gain.connect(humFilter);
   hum120.start(now);
@@ -812,48 +931,57 @@ const startAmbientNodes = (): void => {
   hum180.type = 'sine';
   hum180.frequency.setValueAtTime(180, now);
   const hum180Gain = ctx.createGain();
-  hum180Gain.gain.setValueAtTime(0.006, now);
+  hum180Gain.gain.setValueAtTime(0.015, now);
   hum180.connect(hum180Gain);
   hum180Gain.connect(humFilter);
   hum180.start(now);
 
-  // Audible 1977 chassis cooling fan & ventilation hum
+  const hum240 = ctx.createOscillator();
+  hum240.type = 'triangle';
+  hum240.frequency.setValueAtTime(240, now);
+  const hum240Gain = ctx.createGain();
+  hum240Gain.gain.setValueAtTime(0.008, now);
+  hum240.connect(hum240Gain);
+  hum240Gain.connect(humFilter);
+  hum240.start(now);
+
+  // Present 1977 steel chassis cooling fan & ventilation bed
   const vent = ctx.createBufferSource();
   vent.buffer = createWarmNoiseBuffer(ctx, 4.5);
   vent.loop = true;
   const ventFilter = ctx.createBiquadFilter();
   ventFilter.type = 'bandpass';
-  ventFilter.frequency.setValueAtTime(265, now);
-  ventFilter.Q.setValueAtTime(0.65, now);
+  ventFilter.frequency.setValueAtTime(310, now);
+  ventFilter.Q.setValueAtTime(0.68, now);
   const ventGain = ctx.createGain();
-  ventGain.gain.setValueAtTime(0.062, now);
+  ventGain.gain.setValueAtTime(0.115, now);
   vent.connect(ventFilter);
   ventFilter.connect(ventGain);
   ventGain.connect(master);
   vent.start(now);
 
-  // Very gentle upper air-rush & CRT tube texture
+  // Soft cathode tube & chassis air-rush texture (non-piercing upper sheen)
   const hiss = ctx.createBufferSource();
   hiss.buffer = getNoiseBuffer(ctx);
   hiss.loop = true;
   const hissFilter = ctx.createBiquadFilter();
   hissFilter.type = 'bandpass';
-  hissFilter.frequency.setValueAtTime(2900, now);
-  hissFilter.Q.setValueAtTime(0.9, now);
+  hissFilter.frequency.setValueAtTime(2600, now);
+  hissFilter.Q.setValueAtTime(1.05, now);
   const hissGain = ctx.createGain();
-  hissGain.gain.setValueAtTime(0.005, now);
+  hissGain.gain.setValueAtTime(0.009, now);
   hiss.connect(hissFilter);
   hissFilter.connect(hissGain);
   hissGain.connect(master);
   hiss.start(now);
 
-  // Occasional subtle internal relay / magnetic disk tick for living-hardware feel
-  const nodes: AmbientNodes = { master, hum60, hum120, hum180, vent, hiss, tickTimer: null };
+  // Occasional subtle internal relay / magnetic disk tick when idle (suppressed while audio plays)
+  const nodes: AmbientNodes = { master, hum60, hum120, hum180, hum240, vent, hiss, tickTimer: null };
   const scheduleIdleTick = () => {
-    const delayMs = 8000 + Math.floor(Math.random() * 11000);
+    const delayMs = 8000 + Math.floor(Math.random() * 10500);
     nodes.tickTimer = window.setTimeout(() => {
-      if (ambientNodes === nodes && !isSoundMuted() && getAmbientVolume() > 0) {
-        playDiskSeek();
+      if (ambientNodes === nodes && !isAmbientDucked) {
+        playDiskSeek(true);
       }
       if (ambientNodes === nodes) {
         scheduleIdleTick();
@@ -862,7 +990,7 @@ const startAmbientNodes = (): void => {
   };
   scheduleIdleTick();
 
-  master.gain.linearRampToValueAtTime(Math.max(0.0001, getAmbientGainScalar()), now + 1.2);
+  master.gain.linearRampToValueAtTime(getEffectiveAmbientGain(), now + 1.0);
   ambientNodes = nodes;
 };
 
@@ -886,6 +1014,7 @@ const stopAmbientNodes = (): void => {
           nodes.hum60.stop();
           nodes.hum120.stop();
           nodes.hum180.stop();
+          nodes.hum240.stop();
           nodes.vent.stop();
           nodes.hiss.stop();
           nodes.master.disconnect();
@@ -898,6 +1027,7 @@ const stopAmbientNodes = (): void => {
     nodes.hum60.stop();
     nodes.hum120.stop();
     nodes.hum180.stop();
+    nodes.hum240.stop();
     nodes.vent.stop();
     nodes.hiss.stop();
     nodes.master.disconnect();
@@ -907,6 +1037,10 @@ const stopAmbientNodes = (): void => {
 };
 
 const stopCustomAmbientAudio = (): void => {
+  if (customAmbientFadeTimer !== null) {
+    window.clearInterval(customAmbientFadeTimer);
+    customAmbientFadeTimer = null;
+  }
   if (!customAmbientAudio) return;
   const el = customAmbientAudio;
   customAmbientAudio = null;
@@ -926,12 +1060,9 @@ export const setCustomAmbientUrl = (url: string | null): void => {
   syncAmbientState();
 };
 
+/** Ensures the immutable vintage computer ambient sound is always running (never muted by SFX mute). */
 export const syncAmbientState = (): void => {
-  if (isSoundMuted() || !isAmbientEnabled()) {
-    stopAmbientNodes();
-    stopCustomAmbientAudio();
-    return;
-  }
+  if (typeof window === 'undefined') return;
 
   if (customAmbientUrl) {
     stopAmbientNodes();
@@ -940,15 +1071,15 @@ export const syncAmbientState = (): void => {
       const audio = new Audio(customAmbientUrl);
       audio.setAttribute('data-src', customAmbientUrl);
       audio.loop = true;
-      audio.volume = getAmbientGainScalar();
-      audio.muted = isSoundMuted();
+      audio.volume = getEffectiveAmbientGain();
+      audio.muted = false;
       customAmbientAudio = audio;
       audio.play().catch(() => {
-        // Browser may require a user gesture before autoplay; retry silently next toggle
+        // Browser may require a user gesture before autoplay; retried on next pointer/key event
       });
     } else {
-      customAmbientAudio.volume = getAmbientGainScalar();
-      customAmbientAudio.muted = isSoundMuted();
+      customAmbientAudio.muted = false;
+      fadeCustomAmbientTo(getEffectiveAmbientGain(), 200);
       if (customAmbientAudio.paused) {
         customAmbientAudio.play().catch(() => {});
       }
@@ -958,6 +1089,7 @@ export const syncAmbientState = (): void => {
 
   stopCustomAmbientAudio();
   startAmbientNodes();
+  updateAmbientDucking();
 };
 
 const VINTAGE_FILTER_KEY = 'psi_vintage_radio_filter';
@@ -1075,7 +1207,7 @@ const attachVintageHissBed = (): ActiveVintageChain | null => {
   }
 };
 
-/** Plays a real uploaded/linked audio file for any radio station, synced to live Radio volume & optional AM/FM hiss. */
+/** Plays a real uploaded/linked audio file for any radio station, synced to live Radio volume, ducking ambient hum & optional AM/FM hiss. */
 export const playCustomRadioAudio = (
   url: string,
   options?: { loop?: boolean; onEnded?: () => void; onError?: () => void }
@@ -1089,7 +1221,7 @@ export const playCustomRadioAudio = (
   activeRadioAudio = audio;
   const vintageChain = attachVintageHissBed();
 
-  const stop = () => {
+  const teardownSelf = () => {
     if (vintageChain) {
       if (activeVintageChain === vintageChain) {
         activeVintageChain = null;
@@ -1099,6 +1231,13 @@ export const playCustomRadioAudio = (
     if (activeRadioAudio === audio) {
       activeRadioAudio = null;
     }
+    if (activeRadioStop === stop) {
+      activeRadioStop = null;
+    }
+  };
+
+  const stop = () => {
+    teardownSelf();
     try {
       audio.pause();
       audio.removeAttribute('src');
@@ -1106,45 +1245,32 @@ export const playCustomRadioAudio = (
     } catch {
       // ignore
     }
+    updateAmbientDucking();
   };
 
   audio.addEventListener('ended', () => {
     if (activeRadioAudio === audio) {
-      if (vintageChain) {
-        if (activeVintageChain === vintageChain) {
-          activeVintageChain = null;
-        }
-        vintageChain.disconnect();
-      }
-      activeRadioAudio = null;
+      teardownSelf();
+      updateAmbientDucking();
       options?.onEnded?.();
     }
   });
   audio.addEventListener('error', () => {
     if (activeRadioAudio === audio) {
       console.warn('Falha ao carregar áudio da rádio:', url);
-      if (vintageChain) {
-        if (activeVintageChain === vintageChain) {
-          activeVintageChain = null;
-        }
-        vintageChain.disconnect();
-      }
-      activeRadioAudio = null;
+      teardownSelf();
+      updateAmbientDucking();
       options?.onError?.();
     }
   });
 
   activeRadioStop = stop;
+  updateAmbientDucking();
   audio.play().catch((err) => {
     if (activeRadioAudio === audio) {
       console.warn('Falha ao reproduzir áudio da rádio:', err);
-      if (vintageChain) {
-        if (activeVintageChain === vintageChain) {
-          activeVintageChain = null;
-        }
-        vintageChain.disconnect();
-      }
-      activeRadioAudio = null;
+      teardownSelf();
+      updateAmbientDucking();
       options?.onError?.();
     }
   });
@@ -1170,6 +1296,31 @@ export const playCustomOverloadAudio = (
 
   let overloadFired = false;
   let completeFired = false;
+  const cleanup = () => {
+    timers.forEach((t) => window.clearTimeout(t));
+    timers.length = 0;
+    if (vintageChain) {
+      if (activeVintageChain === vintageChain) {
+        activeVintageChain = null;
+      }
+      vintageChain.disconnect();
+    }
+    if (activeRadioAudio === audio) {
+      activeRadioAudio = null;
+    }
+    if (activeRadioStop === cleanup) {
+      activeRadioStop = null;
+    }
+    try {
+      audio.pause();
+      audio.removeAttribute('src');
+      audio.load();
+    } catch {
+      // ignore
+    }
+    updateAmbientDucking();
+  };
+
   const fireOverload = () => {
     if (overloadFired) return;
     overloadFired = true;
@@ -1179,6 +1330,9 @@ export const playCustomOverloadAudio = (
     if (completeFired) return;
     completeFired = true;
     fireOverload();
+    if (activeRadioStop === cleanup) {
+      cleanup();
+    }
     onComplete?.();
   };
 
@@ -1186,7 +1340,6 @@ export const playCustomOverloadAudio = (
   const leadMs = Math.min(1450, Math.floor(fallbackDurMs * 0.35));
 
   if (options?.playUntilEnd) {
-    // Schedule glitch slightly before the real track ends once metadata loads
     audio.addEventListener('loadedmetadata', () => {
       if (Number.isFinite(audio.duration) && audio.duration > 2) {
         const durMs = Math.min(300000, Math.round(audio.duration * 1000));
@@ -1201,37 +1354,15 @@ export const playCustomOverloadAudio = (
       timers.push(window.setTimeout(fireOverload, Math.max(1200, fallbackDurMs - leadMs)));
       timers.push(window.setTimeout(fireComplete, fallbackDurMs));
     });
-    // Safety cap if metadata/ended never fire (e.g. blocked autoplay)
     timers.push(window.setTimeout(fireComplete, Math.max(fallbackDurMs, 15000)));
   } else {
     timers.push(window.setTimeout(fireOverload, Math.max(1200, fallbackDurMs - leadMs)));
     timers.push(window.setTimeout(fireComplete, fallbackDurMs));
   }
 
-  const cleanup = () => {
-    timers.forEach((t) => window.clearTimeout(t));
-    timers.length = 0;
-    if (vintageChain) {
-      if (activeVintageChain === vintageChain) {
-        activeVintageChain = null;
-      }
-      vintageChain.disconnect();
-    }
-    if (activeRadioAudio === audio) {
-      activeRadioAudio = null;
-    }
-    try {
-      audio.pause();
-      audio.removeAttribute('src');
-      audio.load();
-    } catch {
-      // ignore
-    }
-  };
-
   activeRadioStop = cleanup;
+  updateAmbientDucking();
   audio.play().catch(() => {
-    // If autoplay is blocked under playUntilEnd, fall back promptly to configured duration
     if (options?.playUntilEnd) {
       timers.push(window.setTimeout(fireOverload, Math.max(1200, fallbackDurMs - leadMs)));
       timers.push(window.setTimeout(fireComplete, fallbackDurMs));
@@ -1240,37 +1371,24 @@ export const playCustomOverloadAudio = (
   return cleanup;
 };
 
-export const setAmbientEnabled = (enabled: boolean): void => {
+/** Ambient sound is immutable; kept as no-op compatibility shims that always report true. */
+export const setAmbientEnabled = (_enabled: boolean): void => {
   try {
-    localStorage.setItem(AMBIENT_STORAGE_KEY, enabled ? 'true' : 'false');
+    localStorage.setItem(AMBIENT_STORAGE_KEY, 'true');
   } catch {
     // ignore storage errors
   }
-  window.dispatchEvent(new CustomEvent(AMBIENT_EVENT, { detail: enabled }));
+  window.dispatchEvent(new CustomEvent(AMBIENT_EVENT, { detail: true }));
   syncAmbientState();
 };
 
 export const toggleAmbientEnabled = (): boolean => {
-  const next = !isAmbientEnabled();
-  setAmbientEnabled(next);
-  if (next && isSoundMuted()) {
-    setSoundMuted(false);
-  }
-  return next;
+  setAmbientEnabled(true);
+  return true;
 };
 
 export const useAmbientSound = (): [boolean, () => void] => {
-  const [enabled, setEnabled] = useState<boolean>(() => isAmbientEnabled());
-
-  useEffect(() => {
-    const handler = (e: Event) => {
-      const detail = (e as CustomEvent<boolean>).detail;
-      setEnabled(typeof detail === 'boolean' ? detail : isAmbientEnabled());
-    };
-    window.addEventListener(AMBIENT_EVENT, handler);
-    return () => window.removeEventListener(AMBIENT_EVENT, handler);
-  }, []);
-
+  const [enabled] = useState<boolean>(true);
   return [enabled, () => toggleAmbientEnabled()];
 };
 
@@ -1373,9 +1491,17 @@ export const playRadioTune = (hasSignal: boolean): void => {
 
 /** Plays an authentic low-volume CW Morse code broadcast over faint AM static. */
 export const playMorseMessage = (text: string, startDelaySec = 0.34, onEnded?: () => void): void => {
+  stopActiveRadio();
   const ctx = getAudioContext();
   if (!ctx) {
-    if (onEnded) window.setTimeout(onEnded, 3500);
+    if (onEnded) {
+      activeRadioEndTimer = window.setTimeout(() => {
+        activeRadioEndTimer = null;
+        updateAmbientDucking();
+        onEnded();
+      }, 3500);
+      updateAmbientDucking();
+    }
     return;
   }
   const now = ctx.currentTime + startDelaySec;
@@ -1451,13 +1577,14 @@ export const playMorseMessage = (text: string, startDelaySec = 0.34, onEnded?: (
       // ignore
     }
   };
-  if (onEnded) {
-    activeRadioEndTimer = window.setTimeout(() => {
-      activeRadioEndTimer = null;
-      if (activeRadioVolGain === volNode) activeRadioVolGain = null;
-      onEnded();
-    }, Math.round((startDelaySec + totalDur + 0.15) * 1000));
-  }
+  updateAmbientDucking();
+  activeRadioEndTimer = window.setTimeout(() => {
+    activeRadioEndTimer = null;
+    if (activeRadioVolGain === volNode) activeRadioVolGain = null;
+    activeRadioStop = null;
+    updateAmbientDucking();
+    onEnded?.();
+  }, Math.round((startDelaySec + totalDur + 0.15) * 1000));
 };
 
 /** Very subtle distant relay tick & static sigh for rare atmospheric events / 03:01. */
@@ -1478,6 +1605,7 @@ export const playRadioOverloadLoop = (
   onOverload?: () => void,
   onComplete?: () => void
 ): (() => void) => {
+  stopActiveRadio();
   const timers: number[] = [];
   const cleanup = () => {
     timers.forEach((t) => window.clearTimeout(t));
@@ -1490,9 +1618,14 @@ export const playRadioOverloadLoop = (
   if (onOverload) {
     timers.push(window.setTimeout(onOverload, overloadMs));
   }
-  if (onComplete) {
-    timers.push(window.setTimeout(onComplete, completeMs));
-  }
+  timers.push(
+    window.setTimeout(() => {
+      activeRadioVolGain = null;
+      activeRadioStop = null;
+      updateAmbientDucking();
+      onComplete?.();
+    }, completeMs)
+  );
 
   const ctx = getAudioContext();
   if (!ctx) return cleanup;
@@ -1647,6 +1780,7 @@ export const playRadioOverloadLoop = (
     }
   };
   activeRadioStop = fullStop;
+  updateAmbientDucking();
   return fullStop;
 };
 
@@ -1764,13 +1898,14 @@ export const playChapelRadio = (onEnded?: () => void): void => {
       // ignore
     }
   };
-  if (onEnded) {
-    activeRadioEndTimer = window.setTimeout(() => {
-      activeRadioEndTimer = null;
-      if (activeRadioVolGain === volNode) activeRadioVolGain = null;
-      onEnded();
-    }, Math.round((totalDur + 0.4) * 1000));
-  }
+  updateAmbientDucking();
+  activeRadioEndTimer = window.setTimeout(() => {
+    activeRadioEndTimer = null;
+    if (activeRadioVolGain === volNode) activeRadioVolGain = null;
+    activeRadioStop = null;
+    updateAmbientDucking();
+    onEnded?.();
+  }, Math.round((totalDur + 0.4) * 1000));
 };
 
 /**
@@ -1858,13 +1993,14 @@ export const playNewsRadio = (onEnded?: () => void): void => {
       // ignore
     }
   };
-  if (onEnded) {
-    activeRadioEndTimer = window.setTimeout(() => {
-      activeRadioEndTimer = null;
-      if (activeRadioVolGain === volNode) activeRadioVolGain = null;
-      onEnded();
-    }, Math.round((totalDur + 0.35) * 1000));
-  }
+  updateAmbientDucking();
+  activeRadioEndTimer = window.setTimeout(() => {
+    activeRadioEndTimer = null;
+    if (activeRadioVolGain === volNode) activeRadioVolGain = null;
+    activeRadioStop = null;
+    updateAmbientDucking();
+    onEnded?.();
+  }, Math.round((totalDur + 0.35) * 1000));
 };
 
 /**
@@ -1996,13 +2132,14 @@ export const playSafeMusicRadio = (onEnded?: () => void): void => {
       // ignore
     }
   };
-  if (onEnded) {
-    activeRadioEndTimer = window.setTimeout(() => {
-      activeRadioEndTimer = null;
-      if (activeRadioVolGain === volNode) activeRadioVolGain = null;
-      onEnded();
-    }, Math.round((totalDur + 0.4) * 1000));
-  }
+  updateAmbientDucking();
+  activeRadioEndTimer = window.setTimeout(() => {
+    activeRadioEndTimer = null;
+    if (activeRadioVolGain === volNode) activeRadioVolGain = null;
+    activeRadioStop = null;
+    updateAmbientDucking();
+    onEnded?.();
+  }, Math.round((totalDur + 0.4) * 1000));
 };
 
 /**
@@ -2073,13 +2210,14 @@ export const playStationBeaconRadio = (onEnded?: () => void): void => {
       // ignore
     }
   };
-  if (onEnded) {
-    activeRadioEndTimer = window.setTimeout(() => {
-      activeRadioEndTimer = null;
-      if (activeRadioVolGain === volNode) activeRadioVolGain = null;
-      onEnded();
-    }, Math.round((totalDur + 0.25) * 1000));
-  }
+  updateAmbientDucking();
+  activeRadioEndTimer = window.setTimeout(() => {
+    activeRadioEndTimer = null;
+    if (activeRadioVolGain === volNode) activeRadioVolGain = null;
+    activeRadioStop = null;
+    updateAmbientDucking();
+    onEnded?.();
+  }, Math.round((totalDur + 0.25) * 1000));
 };
 
 /** Physical 1977 5.25" floppy disk latch insertion + brief stepper head seek buzz. */

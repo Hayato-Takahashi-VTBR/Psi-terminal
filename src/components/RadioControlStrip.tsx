@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { Radio, Square, Volume2, X, SlidersHorizontal } from 'lucide-react';
-import { useAmbientVolume, useRadioVolume, useVintageRadioFilter } from '../utils/soundEngine';
+import { useAmbientDucked, useAmbientVolume, useRadioVolume, useVintageRadioFilter } from '../utils/soundEngine';
 import { RadioTapeVisualizer } from './RadioTapeVisualizer';
 
 export interface ActiveRadioState {
@@ -16,9 +16,7 @@ interface RadioControlStripProps {
   open: boolean;
   onClose: () => void;
   radioState: ActiveRadioState;
-  ambientOn: boolean;
   isMuted: boolean;
-  onToggleAmbient: () => void;
   onToggleMute: () => void;
   onTunePreset: (freq: string) => void;
   onStopRadio: () => void;
@@ -63,9 +61,7 @@ export const RadioControlStrip: React.FC<RadioControlStripProps> = ({
   open,
   onClose,
   radioState,
-  ambientOn,
   isMuted,
-  onToggleAmbient,
   onToggleMute,
   onTunePreset,
   onStopRadio,
@@ -75,6 +71,7 @@ export const RadioControlStrip: React.FC<RadioControlStripProps> = ({
   const [ambientVolume, setAmbientVolume] = useAmbientVolume();
   const [radioVolume, setRadioVolume] = useRadioVolume();
   const [vintageFilter, setVintageFilter] = useVintageRadioFilter();
+  const ambientDucked = useAmbientDucked();
 
   if (!open) return null;
 
@@ -273,28 +270,30 @@ export const RadioControlStrip: React.FC<RadioControlStripProps> = ({
 
       {/* Independent volume mixer */}
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 sm:gap-4 items-center">
-        {/* Ambient volume */}
+        {/* Ambient volume (always on, auto-ducked during radio/audio playback) */}
         <div className="flex items-center gap-2 min-w-0">
-          <button
-            type="button"
-            onClick={onToggleAmbient}
-            title={ambientOn ? 'Desligar som ambiente' : 'Ligar som ambiente'}
-            className={`px-1.5 py-0.5 border text-[8px] font-bold tracking-wider uppercase shrink-0 cursor-pointer transition-colors ${
-              ambientOn && !isMuted
-                ? 'border-green-400 bg-green-900/50 text-green-100'
-                : 'border-green-900/70 text-green-600 hover:border-green-500'
+          <span
+            title={
+              ambientDucked
+                ? 'Som ambiente do computador reduzido automaticamente durante áudio'
+                : 'Som ambiente do computador sempre ativo'
+            }
+            className={`px-1.5 py-0.5 border text-[8px] font-bold tracking-wider uppercase shrink-0 select-none ${
+              ambientDucked
+                ? 'border-amber-600/80 bg-amber-950/35 text-amber-300'
+                : 'border-green-500/80 bg-green-900/40 text-green-200'
             }`}
           >
             <SlidersHorizontal className="w-2.5 h-2.5 inline mr-1" />
-            AMB
-          </button>
+            {ambientDucked ? 'AMB↓' : 'AMB'}
+          </span>
           <input
             type="range"
-            min={0}
+            min={45}
             max={100}
             value={ambientVolume}
             onChange={(e) => setAmbientVolume(Number(e.target.value))}
-            aria-label="Volume do som ambiente"
+            aria-label="Volume do som ambiente (mínimo 45%)"
             className="psi-range-slider flex-1 min-w-0 cursor-pointer"
           />
           <span className="text-[9px] font-bold tabular-nums text-green-400 w-8 text-right shrink-0">

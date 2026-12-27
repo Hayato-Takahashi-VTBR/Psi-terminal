@@ -19,6 +19,7 @@ import {
   playPrinterFeed,
   playSuccess,
   playTicketStamp,
+  unlockAudioEngine,
   useSoundMuted,
 } from '../utils/soundEngine';
 
@@ -224,10 +225,23 @@ export const GoldenTicketFacade: React.FC<GoldenTicketFacadeProps> = ({
   const [stationClock, setStationClock] = useState<string>(() => formatStationClock());
   const [isMuted, toggleMute] = useSoundMuted();
 
+  const [imageFallbackIdx, setImageFallbackIdx] = useState(0);
   const clickResetTimerRef = useRef<number | null>(null);
+  const tridentClicksRef = useRef(0);
   const customImageInputRef = useRef<HTMLInputElement>(null);
   const verifyTimerRef = useRef<number | null>(null);
   const verifyReqIdRef = useRef(0);
+  const extraTimersRef = useRef<number[]>([]);
+  const breachIntervalRef = useRef<number | null>(null);
+
+  const scheduleTimer = (fn: () => void, ms: number) => {
+    const id = window.setTimeout(() => {
+      extraTimersRef.current = extraTimersRef.current.filter((t) => t !== id);
+      fn();
+    }, ms);
+    extraTimersRef.current.push(id);
+    return id;
+  };
 
   // Live station clock (real HH:MM:SS paired with 1977 date)
   useEffect(() => {
@@ -235,11 +249,14 @@ export const GoldenTicketFacade: React.FC<GoldenTicketFacadeProps> = ({
     return () => window.clearInterval(id);
   }, []);
 
-  // Clean up timers
+  // Clean up all timers/intervals on unmount
   useEffect(() => {
     return () => {
       if (clickResetTimerRef.current) window.clearTimeout(clickResetTimerRef.current);
       if (verifyTimerRef.current) window.clearTimeout(verifyTimerRef.current);
+      if (breachIntervalRef.current) window.clearInterval(breachIntervalRef.current);
+      extraTimersRef.current.forEach((t) => window.clearTimeout(t));
+      extraTimersRef.current = [];
     };
   }, []);
 
@@ -312,6 +329,7 @@ export const GoldenTicketFacade: React.FC<GoldenTicketFacadeProps> = ({
     if (verifyTimerRef.current) window.clearTimeout(verifyTimerRef.current);
     const trimmed = nickInput.trim();
     if (!trimmed) {
+      verifyReqIdRef.current += 1;
       setVerifyStatus('idle');
       setVerifiedPlayer(null);
       setVerifyMessage('');
@@ -330,13 +348,14 @@ export const GoldenTicketFacade: React.FC<GoldenTicketFacadeProps> = ({
     if (isBreaching) return;
 
     if (clickResetTimerRef.current) window.clearTimeout(clickResetTimerRef.current);
-    const nextCount = tridentClicks + 1;
+    const nextCount = tridentClicksRef.current + 1;
+    tridentClicksRef.current = nextCount;
     setTridentClicks(nextCount);
 
     if (nextCount >= 3 && nextCount < TRIDENT_UNLOCK_CLICKS) {
       setMicroGlitch(true);
       playGlitch(0.25 + nextCount * 0.11);
-      window.setTimeout(() => setMicroGlitch(false), 180 + nextCount * 28);
+      scheduleTimer(() => setMicroGlitch(false), 180 + nextCount * 28);
     } else if (nextCount < 3) {
       playClick();
     }
@@ -345,8 +364,9 @@ export const GoldenTicketFacade: React.FC<GoldenTicketFacadeProps> = ({
       if (mode === 'reissue') {
         setMicroGlitch(true);
         playGlitch(0.75);
+        tridentClicksRef.current = 0;
         setTridentClicks(0);
-        window.setTimeout(() => setMicroGlitch(false), 320);
+        scheduleTimer(() => setMicroGlitch(false), 320);
         return;
       }
 
@@ -355,19 +375,24 @@ export const GoldenTicketFacade: React.FC<GoldenTicketFacadeProps> = ({
       const phrases = ['3301', 'PSI // ERR_0x4F', 'SINAL INTERCEPTADO', '3301', 'FACHADA ROMPIDA'];
       let idx = 0;
       setBreachPhrase(phrases[0]);
-      const interval = window.setInterval(() => {
+      if (breachIntervalRef.current) window.clearInterval(breachIntervalRef.current);
+      breachIntervalRef.current = window.setInterval(() => {
         idx = (idx + 1) % phrases.length;
         setBreachPhrase(phrases[idx]);
       }, 280);
 
-      window.setTimeout(() => {
-        window.clearInterval(interval);
+      scheduleTimer(() => {
+        if (breachIntervalRef.current) {
+          window.clearInterval(breachIntervalRef.current);
+          breachIntervalRef.current = null;
+        }
         onUnlockFacade();
       }, 2100);
       return;
     }
 
     clickResetTimerRef.current = window.setTimeout(() => {
+      tridentClicksRef.current = 0;
       setTridentClicks(0);
     }, 4500);
   };
@@ -432,6 +457,16 @@ export const GoldenTicketFacade: React.FC<GoldenTicketFacadeProps> = ({
     };
   }, [imageMode, customImageDataUrl, verifiedPlayer]);
 
+  useEffect(() => {
+    setImageFallbackIdx(0);
+  }, [activeImageData.primary]);
+
+  const previewImageUrls = useMemo(() => {
+    if (!activeImageData.primary) return [] as string[];
+    return [activeImageData.primary, ...activeImageData.fallbacks];
+  }, [activeImageData]);
+  const activePreviewUrl = previewImageUrls[imageFallbackIdx] || null;
+
   const handleDownloadTicket = async () => {
     setDownloadError(null);
     if (!verifiedPlayer || verifyStatus !== 'valid') {
@@ -445,7 +480,7 @@ export const GoldenTicketFacade: React.FC<GoldenTicketFacadeProps> = ({
     playPrinterFeed(6);
     const feedSteps = [78, 56, 36, 18, 6, 0];
     feedSteps.forEach((pct, i) => {
-      window.setTimeout(() => setPrintOffsetPct(pct), (i + 1) * 145);
+      scheduleTimer(() => setPrintOffsetPct(pct), (i + 1) * 145);
     });
     try {
       const [pngUrl] = await Promise.all([
@@ -459,7 +494,7 @@ export const GoldenTicketFacade: React.FC<GoldenTicketFacadeProps> = ({
           imageFit: activeImageData.fit,
           issuedDate,
         }),
-        new Promise((resolve) => window.setTimeout(resolve, 980)),
+        new Promise((resolve) => scheduleTimer(() => resolve(undefined), 980)),
       ]);
 
       const link = document.createElement('a');
@@ -492,7 +527,7 @@ export const GoldenTicketFacade: React.FC<GoldenTicketFacadeProps> = ({
       // Play heavy brass punch + glitch whisper and flash 3301
       playTicketStamp();
       setShow3301Flash(true);
-      window.setTimeout(() => setShow3301Flash(false), 620);
+      scheduleTimer(() => setShow3301Flash(false), 620);
     } catch (err: any) {
       setDownloadError(err?.message || 'Erro ao gerar o bilhete dourado.');
     } finally {
@@ -506,25 +541,31 @@ export const GoldenTicketFacade: React.FC<GoldenTicketFacadeProps> = ({
 
   return (
     <div
-      className={`fixed inset-0 h-[100dvh] w-full overflow-hidden facade-reset-shadow bg-[#080705] text-amber-200 font-mono select-none p-1 sm:p-3 md:p-4 flex items-center justify-center ${
+      onPointerDown={() => unlockAudioEngine()}
+      onKeyDown={() => unlockAudioEngine()}
+      className={`fixed inset-0 h-[100dvh] w-full overflow-hidden facade-reset-shadow bg-[#060504] text-amber-200 font-mono select-none p-1 sm:p-3 md:p-5 flex items-center justify-center ${
         mode === 'reissue' ? 'z-[150]' : ''
       } ${
         isBreaching ? 'psi-breach-shake' : ''
       } ${microGlitch ? 'psi-glitch-active' : ''}`}
     >
       {/* Heavy 1977 Steel & Bakelite Station Monitor Housing */}
-      <div className="w-full h-full max-w-[1380px] bg-[#171410] border-2 md:border-[11px] border-[#262018] rounded-sm md:rounded-[18px] shadow-[0_24px_80px_rgba(0,0,0,0.96),inset_0_1px_0_rgba(255,220,160,0.06)] flex flex-col overflow-hidden relative">
-        {/* Amber Phosphor CRT Tube */}
-        <div className="flex-1 min-h-0 relative overflow-hidden crt-monitor-frame-amber rounded-[2px] md:rounded-[12px] md:m-1.5 flex flex-col">
-          {/* Very subtle scanlines & soft edge vignette (zero harsh bloom) */}
-          <div className="absolute inset-0 pointer-events-none z-40 opacity-[0.032] crt-overlay rounded-[2px] md:rounded-[12px]" />
-          <div className="absolute inset-0 pointer-events-none z-40 crt-edge-vignette-amber rounded-[2px] md:rounded-[12px]" />
-          <div className="absolute top-0 left-0 w-full h-px bg-amber-300/[0.06] animate-scanline pointer-events-none z-30" />
+      <div className="w-full h-full max-w-[1380px] crt-monitor-housing-amber border-2 md:border-[12px] border-[#2c241b] rounded-sm md:rounded-[24px] flex flex-col overflow-hidden relative">
+        {/* Recessed Amber Phosphor CRT Tube */}
+        <div className="flex-1 min-h-0 relative overflow-hidden crt-monitor-frame-amber rounded-[2px] md:rounded-[16px] md:m-2 flex flex-col">
+          {/* Authentic CRT Raster Mask, Subtle Micro-Grain, Curved Sheen & Vignette */}
+          <div className="absolute inset-0 pointer-events-none z-40 opacity-[0.34] crt-overlay rounded-[2px] md:rounded-[16px]" />
+          <div className="absolute inset-0 pointer-events-none z-30 opacity-[0.028] crt-noise-texture rounded-[2px] md:rounded-[16px]" />
+          <div className="absolute inset-0 pointer-events-none z-40 crt-glass-reflection-amber rounded-[2px] md:rounded-[16px]" />
+          <div className="absolute inset-0 pointer-events-none z-40 crt-edge-vignette-amber rounded-[2px] md:rounded-[16px]" />
+          <div className="absolute inset-0 pointer-events-none z-30 overflow-hidden rounded-[2px] md:rounded-[16px]">
+            <div className="absolute top-0 left-0 w-full h-[2px] bg-amber-300/[0.08] animate-scanline" />
+          </div>
 
           {/* Escalating interference lines during clicks 3..6 */}
           {tensionLevel >= 3 && microGlitch && (
             <div
-              className="absolute inset-0 pointer-events-none z-40 rounded-[2px] md:rounded-[12px]"
+              className="absolute inset-0 pointer-events-none z-40 rounded-[2px] md:rounded-[16px]"
               style={{
                 background:
                   tensionLevel >= 5
@@ -535,7 +576,7 @@ export const GoldenTicketFacade: React.FC<GoldenTicketFacadeProps> = ({
           )}
 
           {/* Inverted Top System Status Bar (Authentic 1977 Terminal Strip) */}
-          <div className="shrink-0 relative z-30 bg-[#c99634] text-[#140d02] px-2.5 sm:px-4 py-1 flex items-center justify-between gap-2 text-[9px] sm:text-[10px] font-black uppercase tracking-[0.18em]">
+          <div className="shrink-0 relative z-30 bg-gradient-to-r from-[#b88427] via-[#d39e38] to-[#b88427] text-[#140d02] px-2.5 sm:px-4 py-1.5 flex items-center justify-between gap-2 text-[9px] sm:text-[10px] font-black uppercase tracking-[0.18em] border-b border-[#5b3d0c]">
             <div className="flex items-center gap-2 min-w-0">
               {mode === 'reissue' && onClose && (
                 <button
@@ -545,28 +586,31 @@ export const GoldenTicketFacade: React.FC<GoldenTicketFacadeProps> = ({
                     onClose();
                   }}
                   aria-label="Voltar ao Terminal"
-                  className="flex items-center gap-1 px-1.5 py-0.5 bg-[#140d02] text-amber-300 hover:bg-[#2a1d06] transition-colors cursor-pointer shrink-0 text-[9px]"
+                  className="flex items-center gap-1 px-2 py-0.5 bg-[#140d02] text-amber-300 hover:bg-[#2a1d06] transition-colors cursor-pointer shrink-0 text-[9px] border border-amber-700/50"
                 >
                   <ArrowLeft className="w-3 h-3" />
                   <span className="hidden xs:inline">VOLTAR</span>
                 </button>
               )}
-              <span className="truncate">PSI // BILHETERIA CENTRAL — TERM. 04</span>
+              <span className="truncate flex items-center gap-1.5">
+                <span className="w-1.5 h-1.5 rounded-full bg-[#140d02] inline-block shrink-0" />
+                PSI // BILHETERIA CENTRAL — TERM. 04
+              </span>
             </div>
 
             <div className="flex items-center gap-2 sm:gap-3 shrink-0 font-bold">
               <span className="hidden md:inline opacity-80">{issuedDate}</span>
-              <span className="hidden md:inline opacity-50">|</span>
-              <span className="tabular-nums">{stationClock}</span>
+              <span className="hidden md:inline opacity-45">|</span>
+              <span className="tabular-nums bg-[#140d02]/15 px-1.5 py-0.5">{stationClock}</span>
               <button
                 type="button"
                 onClick={toggleMute}
-                aria-label={isMuted ? 'Ativar som' : 'Silenciar som'}
-                title={isMuted ? 'Ativar som' : 'Silenciar som'}
-                className="flex items-center gap-1 px-1.5 py-0.5 bg-[#140d02] text-amber-300 hover:bg-[#2a1d06] transition-colors cursor-pointer text-[8px] sm:text-[9px]"
+                aria-label={isMuted ? 'Ativar efeitos' : 'Silenciar efeitos'}
+                title={isMuted ? 'Ativar efeitos sonoros' : 'Silenciar efeitos sonoros (som ambiente permanece ativo)'}
+                className="flex items-center gap-1 px-1.5 py-0.5 bg-[#140d02] text-amber-300 hover:bg-[#2a1d06] transition-colors cursor-pointer text-[8px] sm:text-[9px] border border-amber-700/50"
               >
                 {isMuted ? <VolumeX className="w-3 h-3 opacity-70" /> : <Volume2 className="w-3 h-3" />}
-                <span className="hidden sm:inline">{isMuted ? 'MUDO' : 'SOM'}</span>
+                <span className="hidden sm:inline">{isMuted ? 'FX:OFF' : 'FX:ON'}</span>
               </button>
             </div>
           </div>
@@ -575,16 +619,16 @@ export const GoldenTicketFacade: React.FC<GoldenTicketFacadeProps> = ({
           <div className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden facade-scrollbar relative z-10 px-3 sm:px-6 lg:px-8 py-4 sm:py-6">
             <div className="max-w-6xl mx-auto flex flex-col gap-5 sm:gap-6 min-h-full">
               {/* Double-Rule 1977 Railway Ledger Banner */}
-              <header className="border-y-2 border-double border-amber-600/70 py-3 sm:py-3.5 px-2 sm:px-3 flex flex-col sm:flex-row items-center sm:items-center justify-between gap-3 sm:gap-4">
+              <header className="relative border-y-2 border-double border-amber-500/70 bg-[#0b0803]/70 py-3.5 sm:py-4 px-3 sm:px-5 flex flex-col sm:flex-row items-center justify-between gap-3 sm:gap-4 shadow-[inset_0_0_24px_rgba(217,164,59,0.06)]">
                 <div className="flex items-center gap-3 sm:gap-4 min-w-0">
                   {/* Clickable Trident Seal — secret 7-click access */}
                   <button
                     type="button"
                     onClick={handleTridentClick}
-                    className={`p-2 border border-amber-700/60 bg-[#0b0803] cursor-pointer psi-glitch-hover shrink-0 transition-colors focus:outline-none ${
+                    className={`p-2.5 border border-amber-600/70 bg-[#080602] cursor-pointer psi-glitch-hover shrink-0 transition-all focus:outline-none shadow-[inset_0_0_12px_rgba(0,0,0,0.85)] ${
                       tensionLevel >= 4
-                        ? 'border-red-500/75 shadow-[0_0_12px_rgba(255,60,80,0.28)]'
-                        : 'hover:border-amber-400/80'
+                        ? 'border-red-500/80 shadow-[0_0_14px_rgba(255,60,80,0.3)]'
+                        : 'hover:border-amber-300'
                     }`}
                     aria-label="PSI"
                   >
@@ -594,33 +638,33 @@ export const GoldenTicketFacade: React.FC<GoldenTicketFacadeProps> = ({
                           ? 'text-green-400'
                           : tensionLevel >= 3
                           ? 'text-amber-100'
-                          : 'text-[#dfa842]'
+                          : 'text-[#e6b34c]'
                       }`}
                     />
                   </button>
 
-                  <div className="min-w-0 text-left space-y-0.5">
-                    <div className="flex flex-wrap items-baseline gap-2.5">
+                  <div className="min-w-0 text-center sm:text-left space-y-1">
+                    <div className="flex flex-wrap items-baseline justify-center sm:justify-start gap-2.5">
                       <h1
-                        className="psi-glitch-hover text-2xl sm:text-3xl font-black tracking-[0.28em] text-[#ecc46d] uppercase leading-none"
+                        className="psi-glitch-hover text-2xl sm:text-4xl font-black tracking-[0.28em] text-[#f2cb72] uppercase leading-none"
                         style={{ fontFamily: 'var(--font-display)' }}
                       >
                         PSI
                       </h1>
-                      <span className="text-[10px] sm:text-xs font-bold tracking-[0.2em] text-amber-400/85 uppercase">
+                      <span className="text-[10px] sm:text-xs font-bold tracking-[0.24em] text-amber-300/90 uppercase border-l border-amber-700/60 pl-2.5 hidden xs:inline">
                         COMPANHIA FERROVIÁRIA
                       </span>
                     </div>
-                    <p className="text-[9px] sm:text-[10px] text-amber-400/65 tracking-[0.14em] uppercase">
-                      ESTAÇÃO ZERO &nbsp;»&nbsp; DESTINO ÚNICO: <span className="text-amber-200 font-bold psi-glitch-hover cursor-default">ÉDEN</span> &nbsp;»&nbsp; LINHA 00
+                    <p className="text-[9px] sm:text-[10px] text-amber-400/75 tracking-[0.16em] uppercase">
+                      ESTAÇÃO ZERO &nbsp;»&nbsp; DESTINO: <span className="text-amber-100 font-bold psi-glitch-hover cursor-default">ÉDEN</span> &nbsp;»&nbsp; LINHA 00
                     </p>
                   </div>
                 </div>
 
                 {/* Small Railway Dispatch Readout */}
-                <div className="shrink-0 border border-amber-800/70 bg-[#0b0803]/90 px-3 py-1.5 text-[9px] sm:text-[10px] tracking-[0.18em] uppercase text-amber-300/80 flex sm:flex-col items-center sm:items-end gap-3 sm:gap-0.5">
-                  <span className="text-amber-500/75 text-[8px]">PRÓXIMA PARTIDA</span>
-                  <span className="font-black text-amber-200 text-sm sm:text-base tracking-[0.2em] tabular-nums">
+                <div className="shrink-0 border border-amber-600/70 bg-[#070502] px-3.5 py-2 text-[9px] sm:text-[10px] tracking-[0.18em] uppercase text-amber-300/85 flex sm:flex-col items-center sm:items-end gap-3 sm:gap-0.5 shadow-[inset_0_0_10px_rgba(0,0,0,0.8)]">
+                  <span className="text-amber-500/85 text-[8px]">PRÓXIMA PARTIDA</span>
+                  <span className="font-black text-amber-100 text-base sm:text-lg tracking-[0.22em] tabular-nums leading-none">
                     03:01
                   </span>
                 </div>
@@ -629,10 +673,10 @@ export const GoldenTicketFacade: React.FC<GoldenTicketFacadeProps> = ({
               {/* Two-Column Station Terminal Console */}
               <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 lg:gap-6 items-start flex-1">
                 {/* LEFT: Raw 1977 Text-Mode Input Console */}
-                <section className="lg:col-span-5 border border-amber-700/65 bg-[#0a0804]/90 flex flex-col">
-                  <div className="border-b border-amber-700/60 bg-amber-900/20 px-3.5 py-1.5 flex items-center justify-between text-[9px] sm:text-[10px] font-bold uppercase tracking-[0.2em] text-amber-300">
+                <section className="lg:col-span-5 border border-amber-600/70 bg-[#0a0804]/92 shadow-[0_12px_32px_rgba(0,0,0,0.65)] flex flex-col">
+                  <div className="border-b border-amber-600/60 bg-amber-900/25 px-3.5 py-2 flex items-center justify-between text-[9px] sm:text-[10px] font-bold uppercase tracking-[0.2em] text-amber-200">
                     <span>C:\EMISSOR\BILHETE.COM</span>
-                    <span className="text-amber-500/70">MODO: TEXTO</span>
+                    <span className="text-amber-400/80">MODO: TEXTO</span>
                   </div>
 
                   <div className="p-4 sm:p-5 space-y-5">
@@ -827,16 +871,25 @@ export const GoldenTicketFacade: React.FC<GoldenTicketFacadeProps> = ({
                 </section>
 
                 {/* RIGHT: Continuous Tractor-Feed Printer Bay Showing the Stamped Golden Ticket */}
-                <section className="lg:col-span-7 border border-amber-700/65 bg-[#090704]/90 flex flex-col">
-                  <div className="border-b border-amber-700/60 bg-amber-900/20 px-3.5 py-1.5 flex items-center justify-between text-[9px] sm:text-[10px] font-bold uppercase tracking-[0.2em] text-amber-300">
+                <section className="lg:col-span-7 border border-amber-600/70 bg-[#090704]/92 shadow-[0_12px_32px_rgba(0,0,0,0.65)] flex flex-col">
+                  <div className="border-b border-amber-600/60 bg-amber-900/25 px-3.5 py-2 flex items-center justify-between text-[9px] sm:text-[10px] font-bold uppercase tracking-[0.2em] text-amber-200">
                     <span>IMPRESSORA MATRICIAL // FOLHA CONTÍNUA</span>
-                    <span className="text-amber-500/75 text-[9px]">
+                    <span
+                      className={`text-[9px] flex items-center gap-1.5 ${
+                        verifyStatus === 'valid' ? 'text-emerald-300' : 'text-amber-400/80'
+                      }`}
+                    >
+                      <span
+                        className={`w-1.5 h-1.5 rounded-full ${
+                          verifyStatus === 'valid' ? 'bg-emerald-400' : 'bg-amber-600'
+                        }`}
+                      />
                       {verifyStatus === 'valid' ? 'PRONTO' : 'EM ESPERA'}
                     </span>
                   </div>
 
                   {/* Tractor-feed perforated side tracks */}
-                  <div className="relative p-4 sm:p-6 flex flex-col gap-4">
+                  <div className="relative p-4 sm:p-6 flex flex-col gap-4 bg-[radial-gradient(circle_at_50%_35%,rgba(217,164,59,0.05),transparent_70%)]">
                     <div
                       className="hidden sm:flex flex-col justify-between py-2 absolute left-1.5 inset-y-0 pointer-events-none opacity-45"
                       aria-hidden="true"
@@ -873,10 +926,13 @@ export const GoldenTicketFacade: React.FC<GoldenTicketFacadeProps> = ({
                         }
                       >
                         {/* Sharp-Cornered 1977 Golden Railway Cardstock Ticket */}
-                      <div className="ticket-gold-surface relative rounded-[2px] text-[#1b1205] overflow-hidden border-2 border-[#3b2507]">
+                      <div className="ticket-gold-surface relative rounded-[3px] text-[#1b1205] overflow-hidden border-2 border-[#3b2507] shadow-[inset_0_0_0_1px_rgba(255,244,200,0.45),0_18px_38px_rgba(0,0,0,0.75)]">
+                        {/* Subtle top & bottom brass sheen edge */}
+                        <div className="absolute inset-x-0 top-0 h-px bg-[#fff4cf]/65 pointer-events-none z-20" />
+                        <div className="absolute inset-x-0 bottom-0 h-px bg-[#3b2507]/70 pointer-events-none z-20" />
                         {/* Semicircular side punch notches */}
-                        <div className="hidden sm:block absolute -left-3 top-1/2 -translate-y-1/2 w-6 h-6 rounded-full bg-[#090704] border-r-2 border-[#3b2507] z-20" />
-                        <div className="hidden sm:block absolute -right-3 top-1/2 -translate-y-1/2 w-6 h-6 rounded-full bg-[#090704] border-l-2 border-[#3b2507] z-20" />
+                        <div className="hidden sm:block absolute -left-3.5 top-1/2 -translate-y-1/2 w-6 h-6 rounded-full bg-[#090704] border-r-2 border-[#3b2507] shadow-[inset_-2px_0_4px_rgba(0,0,0,0.8)] z-20" />
+                        <div className="hidden sm:block absolute -right-3.5 top-1/2 -translate-y-1/2 w-6 h-6 rounded-full bg-[#090704] border-l-2 border-[#3b2507] shadow-[inset_2px_0_4px_rgba(0,0,0,0.8)] z-20" />
 
                         <div className="flex flex-col sm:flex-row">
                           {/* Main Ticket Body */}
@@ -916,18 +972,21 @@ export const GoldenTicketFacade: React.FC<GoldenTicketFacadeProps> = ({
 
                               <div className="p-3 sm:p-4 flex flex-col xs:flex-row gap-4 items-center xs:items-stretch">
                                 <div className="flex flex-col items-center shrink-0">
-                                  <div className="w-24 h-28 sm:w-28 sm:h-36 bg-[#140d04] border-2 border-[#261805] overflow-hidden flex items-center justify-center relative">
-                                    {activeImageData.primary ? (
+                                  <div className="w-24 h-28 sm:w-28 sm:h-36 bg-[#140d04] border-2 border-[#261805] overflow-hidden flex items-center justify-center relative shadow-[inset_0_0_12px_rgba(0,0,0,0.85)]">
+                                    {activePreviewUrl ? (
                                       <img
-                                        src={activeImageData.primary}
+                                        src={activePreviewUrl}
                                         alt={verifiedPlayer?.username || 'Retrato'}
+                                        onError={() => {
+                                          setImageFallbackIdx((prev) => prev + 1);
+                                        }}
                                         className={`w-full h-full ${
                                           activeImageData.fit === 'contain' ? 'object-contain p-1' : 'object-cover'
                                         }`}
                                         style={{ imageRendering: imageMode === 'custom' ? 'auto' : 'pixelated' }}
                                       />
                                     ) : (
-                                      <PsiTridentIcon className="w-10 h-10 text-[#e8c663]/30" />
+                                      <PsiTridentIcon className="w-10 h-10 text-[#e8c663]/35" />
                                     )}
                                     <div
                                       className="absolute inset-0 pointer-events-none"
@@ -1018,16 +1077,20 @@ export const GoldenTicketFacade: React.FC<GoldenTicketFacadeProps> = ({
                               <div className="text-[7px] opacity-75">{ticketId}</div>
                             </div>
 
-                            <div className="hidden sm:flex items-end justify-center gap-[2px] h-9 w-full px-1" aria-hidden="true">
-                              {Array.from({ length: 22 }, (_, idx) => (
-                                <span
-                                  key={idx}
-                                  className="bg-[#140c02] h-full"
-                                  style={{
-                                    width: `${((ticketId.charCodeAt(idx % ticketId.length) + idx) % 3) + 1}px`,
-                                  }}
-                                />
-                              ))}
+                            <div className="hidden sm:flex items-end justify-center gap-[2px] h-10 w-full px-1" aria-hidden="true">
+                              {Array.from({ length: 22 }, (_, idx) => {
+                                const code = ticketId.charCodeAt(idx % ticketId.length) + idx * 7;
+                                return (
+                                  <span
+                                    key={idx}
+                                    className="bg-[#140c02]"
+                                    style={{
+                                      width: `${(code % 3) + 1}px`,
+                                      height: `${72 + (code % 28)}%`,
+                                    }}
+                                  />
+                                );
+                              })}
                             </div>
                           </div>
                         </div>

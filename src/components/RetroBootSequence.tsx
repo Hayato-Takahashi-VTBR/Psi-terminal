@@ -1,12 +1,11 @@
 import * as React from 'react';
 import { useEffect, useRef, useState } from 'react';
-import { Volume2, VolumeX } from 'lucide-react';
 import {
   playCrtWarmup,
   playDiskSeek,
   playMemoryTick,
   playPostBeep,
-  useSoundMuted,
+  unlockAudioEngine,
 } from '../utils/soundEngine';
 import { PsiTridentIcon } from './PsiTridentIcon';
 
@@ -44,7 +43,6 @@ export const RetroBootSequence: React.FC<RetroBootSequenceProps> = ({
   crtTheme = 'green',
 }) => {
   const modeLabel = crtTheme === 'amber' ? 'P3' : crtTheme === 'white' ? 'P4' : 'P31';
-  const [isMuted, toggleMute] = useSoundMuted();
   const [phase, setPhase] = useState<'warmup' | 'bios' | 'loading' | 'ready'>('warmup');
   const [baseRamKb, setBaseRamKb] = useState(0);
   const [extRamKb, setExtRamKb] = useState(0);
@@ -93,13 +91,14 @@ export const RetroBootSequence: React.FC<RetroBootSequenceProps> = ({
       setVisibleLines((prev) => (prev.some((l) => l.id === id) ? prev : [...prev, { id, text, tone }]));
     };
 
-    // 0.0s — CRT power-on flash & warm-up hum
+    // 0.0s — Unlock audio engine & CRT power-on flash / warm-up hum (unmutable)
+    unlockAudioEngine();
     playCrtWarmup();
 
     // 0.85s — BIOS header appears
     schedule(850, () => {
       setPhase('bios');
-      playDiskSeek();
+      playDiskSeek(true);
     });
 
     // 1.5s — Allow impatient users / returning admins to skip
@@ -113,7 +112,7 @@ export const RetroBootSequence: React.FC<RetroBootSequenceProps> = ({
       const ramInt = window.setInterval(() => {
         current = Math.min(640, current + 32);
         setBaseRamKb(current);
-        if (current % 128 === 0) playMemoryTick();
+        if (current % 128 === 0) playMemoryTick(true);
         if (current >= 640) {
           window.clearInterval(ramInt);
           setBaseRamDone(true);
@@ -129,7 +128,7 @@ export const RetroBootSequence: React.FC<RetroBootSequenceProps> = ({
       const extInt = window.setInterval(() => {
         ext = Math.min(1024, ext + 128);
         setExtRamKb(ext);
-        if (ext % 256 === 0) playMemoryTick();
+        if (ext % 256 === 0) playMemoryTick(true);
         if (ext >= 1024) {
           window.clearInterval(extInt);
           setExtRamDone(true);
@@ -144,7 +143,7 @@ export const RetroBootSequence: React.FC<RetroBootSequenceProps> = ({
       pushLine('hw-vid', 'VÍDEO: ADAPTADOR FÓSFORO VERDE 80x25 ........ [ OK ]');
     });
     schedule(4150, () => {
-      playDiskSeek();
+      playDiskSeek(true);
       pushLine('hw-kbd', 'TECLADO: CONTROLADOR AT-84 .................. [ OK ]');
     });
     schedule(4580, () => {
@@ -152,16 +151,16 @@ export const RetroBootSequence: React.FC<RetroBootSequenceProps> = ({
     });
     schedule(5050, () => {
       setHddActive(true);
-      playDiskSeek();
+      playDiskSeek(true);
       pushLine('hw-fdd', 'UNIDADE A: DISQUETE 5.25" (1.2MB) ........... [ OK ]');
     });
     schedule(5520, () => {
-      playDiskSeek();
+      playDiskSeek(true);
       pushLine('hw-hdd', 'UNIDADE C: DISCO RÍGIDO PSI-20MB ............ [ OK ]');
       setHddActive(false);
     });
     schedule(6000, () => {
-      playDiskSeek();
+      playDiskSeek(true);
       pushLine('hw-mdm', 'MODEM ACÚSTICO: 1200 BAUD / LINHA 00 ........ [ SYNC ]');
     });
     schedule(6450, () => {
@@ -172,16 +171,16 @@ export const RetroBootSequence: React.FC<RetroBootSequenceProps> = ({
     schedule(7050, () => {
       setPhase('loading');
       setHddActive(true);
-      playDiskSeek();
+      playDiskSeek(true);
       pushLine('os-sep', '--------------------------------------------------------', 'dim');
       pushLine('os-boot', 'Iniciando PSI-DOS v4.20...', 'bright');
     });
     schedule(7500, () => {
-      playDiskSeek();
+      playDiskSeek(true);
       pushLine('os-himem', '  > Carregando HIMEM.SYS e driver P31...');
     });
     schedule(7920, () => {
-      playDiskSeek();
+      playDiskSeek(true);
       pushLine('os-mnt', '  > Montando /RAIZ, /PESQUISA, /LOGS...');
     });
 
@@ -235,41 +234,53 @@ export const RetroBootSequence: React.FC<RetroBootSequenceProps> = ({
   }, [showSkip]);
 
   return (
-    <div className="h-[100dvh] w-full bg-[#090b09] p-1.5 sm:p-4 md:p-6 flex items-center justify-center overflow-hidden font-mono select-none">
-      {/* Outer Monitor Bezel */}
-      <div className="w-full h-full max-w-[1400px] bg-zinc-900 border-2 md:border-[12px] border-zinc-800 rounded-md md:rounded-[26px] shadow-[0_24px_80px_rgba(0,0,0,0.95),inset_0_1px_0_rgba(255,255,255,0.06)] flex flex-col overflow-hidden relative">
-        {/* CRT Glass Screen */}
+    <div
+      onPointerDown={() => unlockAudioEngine()}
+      className="h-[100dvh] w-full bg-[#060807] p-1.5 sm:p-4 md:p-6 flex items-center justify-center overflow-hidden font-mono select-none"
+    >
+      {/* Outer 1977 Monitor Housing */}
+      <div
+        className={`w-full h-full max-w-[1400px] border-2 md:border-[12px] rounded-md md:rounded-[28px] flex flex-col overflow-hidden relative ${
+          crtTheme === 'amber'
+            ? 'crt-monitor-housing-amber border-[#2c241b]'
+            : 'crt-monitor-housing border-zinc-800/95'
+        }`}
+      >
+        {/* Recessed CRT Glass Tube */}
         <div
           data-crt-theme={crtTheme}
-          className={`flex-1 min-h-0 relative overflow-hidden crt-no-glow rounded-sm md:rounded-[20px] md:m-2 flex flex-col ${
+          className={`flex-1 min-h-0 relative overflow-hidden crt-no-glow crt-turn-on rounded-sm md:rounded-[20px] md:m-2 flex flex-col ${
             crtTheme === 'amber' ? 'crt-monitor-frame-amber' : 'crt-monitor-frame'
           }`}
         >
-          {/* Subtle scanlines & gentle edge vignette (no glow, no flash) */}
-          <div className="absolute inset-0 pointer-events-none z-40 opacity-[0.035] crt-overlay rounded-sm md:rounded-[20px]" />
-          <div className={`absolute inset-0 pointer-events-none z-40 rounded-sm md:rounded-[20px] ${crtTheme === 'amber' ? 'crt-edge-vignette-amber' : 'crt-edge-vignette'}`} />
+          {/* Authentic CRT Raster Mask, Glass Reflection & Curved Edge Vignette */}
+          <div className="absolute inset-0 pointer-events-none z-40 opacity-[0.42] crt-overlay rounded-sm md:rounded-[20px]" />
+          <div
+            className={`absolute inset-0 pointer-events-none z-40 rounded-sm md:rounded-[20px] ${
+              crtTheme === 'amber' ? 'crt-glass-reflection-amber' : 'crt-glass-reflection'
+            }`}
+          />
+          <div
+            className={`absolute inset-0 pointer-events-none z-40 rounded-sm md:rounded-[20px] ${
+              crtTheme === 'amber' ? 'crt-edge-vignette-amber' : 'crt-edge-vignette'
+            }`}
+          />
+          <div className="absolute inset-0 pointer-events-none z-30 overflow-hidden rounded-sm md:rounded-[20px]">
+            <div className="absolute top-0 left-0 w-full h-[2px] bg-green-300/[0.08] animate-scanline" />
+          </div>
 
-          {/* Top Audio & Skip Controls */}
-          <div className="absolute top-3 right-3 z-50 flex items-center gap-2">
-            {showSkip && (
+          {/* Skip control only (boot audio is intentionally unmutable) */}
+          {showSkip && (
+            <div className="absolute top-3 right-3 z-50">
               <button
                 type="button"
                 onClick={finishBoot}
-                className="px-2 py-1 border border-green-800/80 bg-black/85 text-green-500/85 hover:text-green-300 hover:border-green-500 text-[9px] sm:text-[10px] uppercase tracking-widest cursor-pointer transition-colors"
+                className="px-2.5 py-1 border border-green-700/80 bg-black/85 text-green-400 hover:text-green-200 hover:border-green-400 text-[9px] sm:text-[10px] uppercase tracking-widest cursor-pointer transition-colors"
               >
                 [ESC] Pular
               </button>
-            )}
-            <button
-              type="button"
-              onClick={toggleMute}
-              aria-label={isMuted ? 'Ativar som' : 'Silenciar som'}
-              title={isMuted ? 'Ativar som' : 'Silenciar som'}
-              className="p-1.5 border border-green-900 bg-black/85 text-green-500/85 hover:border-green-500 transition-colors cursor-pointer"
-            >
-              {isMuted ? <VolumeX className="w-3.5 h-3.5 opacity-60" /> : <Volume2 className="w-3.5 h-3.5" />}
-            </button>
-          </div>
+            </div>
+          )}
 
           {/* Authentic BIOS Text Screen */}
           <div
