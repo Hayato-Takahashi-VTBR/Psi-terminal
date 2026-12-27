@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Link2, Music, Play, Square, Trash2, Upload } from 'lucide-react';
 import {
   deleteAudioAsset,
@@ -37,8 +37,15 @@ export const AudioSlotEditor: React.FC<AudioSlotEditorProps> = ({
   const [progress, setProgress] = useState<{ current: number; total: number } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loadingPreview, setLoadingPreview] = useState(false);
+  const previewTokenRef = useRef(0);
 
   const isPreviewing = activePreviewId === previewId;
+
+  useEffect(() => {
+    return () => {
+      previewTokenRef.current += 1;
+    };
+  }, []);
 
   const handleUploadFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -88,6 +95,7 @@ export const AudioSlotEditor: React.FC<AudioSlotEditorProps> = ({
   };
 
   const handleRemove = () => {
+    previewTokenRef.current += 1;
     if (isPreviewing) {
       stopActiveRadio();
       onPreviewStateChange?.(null);
@@ -101,30 +109,40 @@ export const AudioSlotEditor: React.FC<AudioSlotEditorProps> = ({
   };
 
   const handleTogglePreview = async () => {
-    if (isPreviewing) {
+    if (isPreviewing || loadingPreview) {
+      previewTokenRef.current += 1;
       stopActiveRadio();
+      setLoadingPreview(false);
       onPreviewStateChange?.(null);
       return;
     }
     if (!value) return;
+    const token = ++previewTokenRef.current;
     setError(null);
     setLoadingPreview(true);
     try {
       const url = await resolveAudioSourceUrl(value);
+      if (previewTokenRef.current !== token) return;
       if (!url) {
         setError('Não foi possível carregar este áudio para prévia.');
         return;
       }
       onPreviewStateChange?.(previewId);
       playCustomRadioAudio(url, {
-        onEnded: () => onPreviewStateChange?.(null),
+        onEnded: () => {
+          if (previewTokenRef.current === token) onPreviewStateChange?.(null);
+        },
         onError: () => {
-          setError('Navegador não conseguiu reproduzir este arquivo ou link.');
-          onPreviewStateChange?.(null);
+          if (previewTokenRef.current === token) {
+            setError('Navegador não conseguiu reproduzir este arquivo ou link.');
+            onPreviewStateChange?.(null);
+          }
         },
       });
     } finally {
-      setLoadingPreview(false);
+      if (previewTokenRef.current === token) {
+        setLoadingPreview(false);
+      }
     }
   };
 

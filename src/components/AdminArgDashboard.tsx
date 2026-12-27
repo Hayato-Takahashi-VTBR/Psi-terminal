@@ -32,9 +32,16 @@ export interface GoldenTicketRecord {
 }
 
 export interface ArgEventRecord {
-  type: 'secret' | 'radio' | 'clue' | 'enigma' | 'scan' | 'disk';
+  type: 'secret' | 'radio' | 'clue' | 'enigma' | 'scan' | 'disk' | 'ram_win' | 'ram_fail';
   label: string;
   atMs: number;
+}
+
+export interface RamAttemptRecord {
+  outcome: 'win' | 'fail';
+  tier: 1 | 2 | 3;
+  atMs: number;
+  enigmaName?: string | null;
 }
 
 export interface ArgProgressRecord {
@@ -52,6 +59,11 @@ export interface ArgProgressRecord {
   lastTicketId?: string;
   lastActivityAt?: any;
   recentEvents?: ArgEventRecord[];
+  ramWins?: number;
+  ramFails?: number;
+  ramAttempts?: RamAttemptRecord[];
+  ramLastOutcome?: 'win' | 'fail';
+  ramLastAtMs?: number;
 }
 
 interface AdminArgDashboardProps {
@@ -566,6 +578,8 @@ export const AdminArgDashboard: React.FC<AdminArgDashboardProps> = ({
                 enigma: { label: 'ENIGMA', cls: 'border-cyan-500/70 bg-cyan-950/40 text-cyan-300' },
                 scan: { label: 'VARREDURA', cls: 'border-zinc-500/70 bg-zinc-900/60 text-zinc-300' },
                 disk: { label: 'DISQUETE', cls: 'border-emerald-500/70 bg-emerald-950/40 text-emerald-300' },
+                ram_win: { label: 'RAM OK', cls: 'border-green-500/70 bg-green-950/40 text-green-300' },
+                ram_fail: { label: 'RAM ESTOURO', cls: 'border-red-500/80 bg-red-950/50 text-red-300' },
               };
               const badge = badgeMeta[ev.type] || badgeMeta.clue;
               return (

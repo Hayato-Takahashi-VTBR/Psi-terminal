@@ -1,7 +1,8 @@
 import * as React from 'react';
-import { Radio, Square, Volume2, X, SlidersHorizontal } from 'lucide-react';
+import { GripHorizontal, Radio, RotateCcw, Square, Volume2, X, SlidersHorizontal } from 'lucide-react';
 import { useAmbientDucked, useAmbientVolume, useRadioVolume, useVintageRadioFilter } from '../utils/soundEngine';
 import { RadioTapeVisualizer } from './RadioTapeVisualizer';
+import { useDraggableOffset } from '../hooks/useDraggableOffset';
 
 export interface ActiveRadioState {
   freqLabel: string; // e.g. '91.5 FM', '85.2 MHz', 'STANDBY'
@@ -31,6 +32,8 @@ interface RadioControlStripProps {
     short: string;
     title: string;
   }>;
+  zIndex?: number;
+  onFocus?: () => void;
 }
 
 /**
@@ -67,11 +70,15 @@ export const RadioControlStrip: React.FC<RadioControlStripProps> = ({
   onStopRadio,
   stationLabels,
   extraPresets,
+  zIndex = 75,
+  onFocus,
 }) => {
   const [ambientVolume, setAmbientVolume] = useAmbientVolume();
   const [radioVolume, setRadioVolume] = useRadioVolume();
   const [vintageFilter, setVintageFilter] = useVintageRadioFilter();
   const ambientDucked = useAmbientDucked();
+  const { elementRef, offset, isDragging, hasMoved, resetPosition, dragHandleProps } =
+    useDraggableOffset<HTMLElement>(8);
 
   if (!open) return null;
 
@@ -94,16 +101,27 @@ export const RadioControlStrip: React.FC<RadioControlStripProps> = ({
 
   return (
     <section
+      ref={elementRef}
+      onPointerDown={() => onFocus?.()}
+      style={{
+        transform: `translate3d(${offset.x}px, ${offset.y}px, 0)`,
+        zIndex,
+      }}
       aria-label="Receptor auxiliar e controle de volume"
-      className={`border mb-2 sm:mb-3 px-2.5 sm:px-3.5 py-2 sm:py-2.5 bg-black/80 relative overflow-hidden shrink-0 ${
+      className={`fixed top-16 inset-x-2 sm:inset-x-auto sm:top-24 sm:right-6 sm:w-[min(94vw,470px)] max-h-[72dvh] overflow-y-auto custom-scrollbar border-2 px-2.5 sm:px-3.5 py-2 sm:py-2.5 bg-[#040905]/96 shadow-[0_20px_50px_rgba(0,0,0,0.9)] ${
         radioState.overload
-          ? 'border-red-500/80 shadow-[0_0_16px_rgba(239,68,68,0.22)]'
-          : 'border-green-800/70'
-      }`}
+          ? 'border-red-500/85 shadow-[0_0_24px_rgba(239,68,68,0.32)]'
+          : 'border-green-600/80'
+      } ${isDragging ? 'select-none ring-1 ring-green-300/60' : ''}`}
     >
-      {/* Header row */}
-      <div className="flex flex-wrap items-center justify-between gap-2 mb-2 pb-1.5 border-b border-green-900/50">
-        <div className="flex items-center gap-2 min-w-0">
+      {/* Draggable Header row */}
+      <div
+        {...dragHandleProps}
+        title="Arraste para mover o receptor de rádio"
+        className="flex flex-wrap items-center justify-between gap-2 mb-2 pb-1.5 border-b border-green-900/60 cursor-grab active:cursor-grabbing touch-none select-none"
+      >
+        <div className="flex items-center gap-1.5 min-w-0">
+          <GripHorizontal className="w-3.5 h-3.5 text-green-600 shrink-0" />
           <Radio
             className={`w-3.5 h-3.5 shrink-0 ${
               radioState.overload
@@ -167,6 +185,17 @@ export const RadioControlStrip: React.FC<RadioControlStripProps> = ({
             >
               <Square className="w-2.5 h-2.5 fill-current" />
               PARAR
+            </button>
+          )}
+          {hasMoved && (
+            <button
+              type="button"
+              onClick={resetPosition}
+              title="Restaurar posição padrão"
+              aria-label="Restaurar posição do rádio"
+              className="p-1 border border-green-900/60 text-green-500 hover:text-green-200 hover:border-green-400 cursor-pointer transition-colors"
+            >
+              <RotateCcw className="w-3 h-3" />
             </button>
           )}
           <button

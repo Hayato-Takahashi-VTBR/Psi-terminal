@@ -35,6 +35,61 @@ export const normalizeDriverCode = (raw: string): string =>
     .toUpperCase()
     .replace(/[\s\-_:./\\]+/g, '');
 
+const SPECIAL_DISK_C_FILES: FloppyDiskFile[] = [
+  {
+    id: 'disk_c_0301',
+    name: 'REGISTRO_0301_C.LOG',
+    stamp: 'sigiloso',
+    content: [
+      '================================================',
+      'PSI // INTERCEPTAÇÃO INTERNA — CARIMBO 03:01:00',
+      'ORIGEM: TRONCO 00 / ESTAÇÃO ZERO',
+      '================================================',
+      '',
+      '[03:00:54] VERIFICANDO BAIA A: .... OK (47 19)',
+      '[03:00:57] VERIFICANDO BAIA B: .... OK (83 05)',
+      '[03:01:00] PARIDADE DUPLA CONFIRMADA.',
+      '',
+      'MENSAGEM EM CLARO:',
+      '"Se você está lendo esta trilha, conseguiu manter',
+      'o terminal de pé depois da falha da bilheteira e',
+      'da sobrecarga do rádio. Não confie apenas no que',
+      'aparece em ls — o que precisa ser escondido fica',
+      'atrás dos pontos e dos códigos de driver."',
+      '',
+      'ECO DE CÓDIGO RECEBIDO:',
+      '... . - --- .-. / --- -.-',
+      '================================================',
+    ].join('\n'),
+  },
+  {
+    id: 'disk_c_manifesto',
+    name: 'MANIFESTO_NOITE.TXT',
+    stamp: 'restrito',
+    content: [
+      '================================================',
+      'MEMORANDO DO TURNO FECHADO — 14/09/1977',
+      'PARA: PRÓXIMO OPERADOR DA ESTAÇÃO ZERO',
+      '================================================',
+      '',
+      'O compartimento C:\\ só deve permanecer montado',
+      'enquanto as duas chaves físicas estiverem ativas.',
+      '',
+      'REGISTRO DE AUDITORIA:',
+      '- Setor da fachada (A:\\): ||comprometido no tridente||',
+      '- Setor do receptor (B:\\): ||desviado pela portadora||',
+      '- Setor combinado (C:\\):   ||aberto para investigação||',
+      '',
+      'INSTRUÇÃO FINAL:',
+      'Use o comando "decodificar" no terminal para ler',
+      'qualquer transmissão em morse capturada e mantenha',
+      'seu bloco de notas atualizado com os códigos',
+      'encontrados. O próximo capítulo dependerá deles.',
+      '================================================',
+    ].join('\n'),
+  },
+];
+
 export const DEFAULT_FLOPPY_DISKS_CONFIG: FloppyDisksConfig = {
   disks: [
     {
@@ -146,10 +201,10 @@ export const DEFAULT_FLOPPY_DISKS_CONFIG: FloppyDisksConfig = {
     {
       id: 'floppy_c',
       driveLabel: 'C:',
-      label: 'DISK_03 // CONJUNTO A+B',
+      label: 'DISK_03 // ARQUIVO SELADO A+B',
       code: '47 19 83 05',
       hint: 'Requer as baias A: e B: montadas. Una os dois fragmentos na ordem dos erros.',
-      mountMessage: 'SETOR C:\\ MONTADO — Validação dupla A:+B: concluída. Dossiê integrado liberado.',
+      mountMessage: 'SETOR C:\\ MONTADO — Validação dupla A:+B: concluída. Pasta especial do arquivo selado liberada.',
       triggerGlitch: true,
       requiresDiskIds: ['floppy_a', 'floppy_b'],
       unlockFileIds: [],
@@ -162,6 +217,7 @@ export const DEFAULT_FLOPPY_DISKS_CONFIG: FloppyDisksConfig = {
             '================================================',
             'PSI // UNIDADE C:\\ — DOSSIÊ DE INTEGRAÇÃO A+B',
             'VERIFICAÇÃO DUPLA: APROVADA // REF: 1977',
+            'CLASSIFICAÇÃO: ARQUIVO SELADO',
             '================================================',
             '',
             'Você reuniu os dois registros de falha crítica e',
@@ -171,7 +227,15 @@ export const DEFAULT_FLOPPY_DISKS_CONFIG: FloppyDisksConfig = {
             '- A queda da bilheteira (A:\\) e a sobrecarga do',
             '  receptor FM (B:\\) não foram acidentes isolados.',
             '- Ambas as falhas faziam parte de uma rotina de',
-            '  abertura gradual deixada pelo operador noturno.',
+            '  abertura gradual deixada pelo ||operador noturno||.',
+            '- O horário de sincronia registrado nas duas fitas',
+            '  aponta sempre para o mesmo minuto: ||03:01||.',
+            '',
+            'CONTEÚDO DESBLOQUEADO NESTA PASTA:',
+            '01. DOSSIE_CONJUNTO.TXT   (síntese de integração)',
+            '02. CHAVE_INTEGRACAO.LOG  (comprovante técnico)',
+            '03. REGISTRO_0301_C.LOG   (interceptação da linha)',
+            '04. MANIFESTO_NOITE.TXT   (nota do turno fechado)',
             '',
             'ESTADO DO TERMINAL:',
             'Barramento principal sincronizado com as baias A:',
@@ -188,7 +252,9 @@ export const DEFAULT_FLOPPY_DISKS_CONFIG: FloppyDisksConfig = {
             '[PSI_INTEGRACAO_1977]',
             'UNIDADE_A=OK',
             'UNIDADE_B=OK',
+            'UNIDADE_C=SELADO_ABERTO',
             'CHECKSUM_CONJUNTO=47-19-83-05',
+            'SINCRONIA_LINHA_00=03:01',
             'ACESSO_DOSSIE=LIBERADO',
             '',
             'NOTA FINAL:',
@@ -196,6 +262,7 @@ export const DEFAULT_FLOPPY_DISKS_CONFIG: FloppyDisksConfig = {
             'chaves ou disquetes sejam adicionados ao sistema.',
           ].join('\n'),
         },
+        ...SPECIAL_DISK_C_FILES,
       ],
     },
   ],
@@ -273,6 +340,14 @@ export const mergeFloppyDisksConfig = (raw: unknown): FloppyDisksConfig => {
         : `D${out.length + 1}:`;
     const driveLabel = driveRaw.endsWith(':') ? driveRaw : `${driveRaw}:`;
 
+    const normalizedFiles =
+      id === 'floppy_c' &&
+      files.length === 2 &&
+      files.some((f) => f.id === 'disk_c_dossie') &&
+      files.some((f) => f.id === 'disk_c_chave')
+        ? [...files, ...SPECIAL_DISK_C_FILES.map((sf) => ({ ...sf }))]
+        : files;
+
     out.push({
       id,
       driveLabel: driveLabel.slice(0, 6),
@@ -293,7 +368,7 @@ export const mergeFloppyDisksConfig = (raw: unknown): FloppyDisksConfig => {
       unlockFileIds: Array.isArray(rec.unlockFileIds)
         ? rec.unlockFileIds.filter((v): v is string => typeof v === 'string' && v.trim().length > 0)
         : [],
-      files,
+      files: normalizedFiles,
     });
   }
 

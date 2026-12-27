@@ -6,15 +6,18 @@ import {
   Eye,
   EyeOff,
   FileText,
+  GripHorizontal,
   Image as ImageIcon,
   Loader2,
   LockOpen,
   Play,
+  RotateCcw,
   Sparkles,
   Square,
   Volume2,
   X,
 } from 'lucide-react';
+import { useDraggableOffset } from '../hooks/useDraggableOffset';
 import { hasRedactedSegments, RedactedText } from './RedactedText';
 import {
   formatFileSize,
@@ -99,6 +102,8 @@ export const RetroFileViewer: React.FC<RetroFileViewerProps> = ({
 
   const audioPlayTokenRef = useRef(0);
   const stopAttachedRef = useRef<(() => void) | null>(null);
+  const { elementRef, offset, isDragging, hasMoved, resetPosition, dragHandleProps } =
+    useDraggableOffset<HTMLDivElement>(8);
 
   const stopAttachedPlayback = () => {
     audioPlayTokenRef.current += 1;
@@ -115,11 +120,12 @@ export const RetroFileViewer: React.FC<RetroFileViewerProps> = ({
     setCopied(false);
     setRevealAllRedacted(false);
     setAudioError(null);
+    resetPosition();
     stopAttachedPlayback();
     return () => {
       stopAttachedPlayback();
     };
-  }, [file?.id]);
+  }, [file?.id, resetPosition]);
 
   useEffect(() => {
     if (!file) return;
@@ -221,19 +227,30 @@ export const RetroFileViewer: React.FC<RetroFileViewerProps> = ({
           onClick={handleClose}
         >
           <motion.div
+            ref={elementRef}
             initial={{ opacity: 0, scale: 0.96, y: 12 }}
             animate={{ opacity: 1, scale: 1, y: 0 }}
             exit={{ opacity: 0, scale: 0.97, y: 8 }}
             transition={{ duration: 0.16, ease: 'easeOut' }}
+            style={{
+              transform: `translate3d(${offset.x}px, ${offset.y}px, 0)`,
+            }}
             onClick={(e) => e.stopPropagation()}
             role="dialog"
             aria-modal="true"
             aria-label={`Leitor de arquivo: ${file.name}`}
-            className="w-full max-w-3xl max-h-[88dvh] flex flex-col bg-[#030804] border-2 border-green-500/80 shadow-[0_24px_60px_rgba(0,0,0,0.92)] font-mono text-green-400 overflow-hidden"
+            className={`w-full max-w-3xl max-h-[88dvh] flex flex-col bg-[#030804] border-2 border-green-500/80 shadow-[0_24px_60px_rgba(0,0,0,0.92)] font-mono text-green-400 overflow-hidden ${
+              isDragging ? 'select-none ring-1 ring-green-300/60' : ''
+            }`}
           >
-            {/* MS-DOS EDIT.COM style top bar */}
-            <div className="shrink-0 bg-green-900 text-black px-3 py-1.5 flex items-center justify-between gap-2 select-none">
+            {/* MS-DOS EDIT.COM style draggable top bar */}
+            <div
+              {...dragHandleProps}
+              title="Arraste para mover o visor"
+              className="shrink-0 bg-green-900 text-black px-3 py-1.5 flex items-center justify-between gap-2 select-none cursor-grab active:cursor-grabbing touch-none"
+            >
               <div className="flex items-center gap-2 min-w-0">
+                <GripHorizontal className="w-3.5 h-3.5 shrink-0 opacity-75" />
                 {isImage ? (
                   <ImageIcon className="w-3.5 h-3.5 shrink-0" />
                 ) : (
@@ -243,15 +260,28 @@ export const RetroFileViewer: React.FC<RetroFileViewerProps> = ({
                   VISOR.EXE — {file.name}
                 </span>
               </div>
-              <button
-                type="button"
-                onClick={handleClose}
-                className="shrink-0 px-2 py-0.5 bg-black text-green-400 hover:bg-green-300 hover:text-black text-[9px] font-black tracking-widest uppercase transition-colors flex items-center gap-1 cursor-pointer"
-                aria-label="Fechar leitor"
-              >
-                <X className="w-3 h-3" />
-                <span className="hidden xs:inline">ESC</span>
-              </button>
+              <div className="flex items-center gap-1.5 shrink-0">
+                {hasMoved && (
+                  <button
+                    type="button"
+                    onClick={resetPosition}
+                    title="Centralizar visor"
+                    aria-label="Centralizar visor"
+                    className="p-1 bg-black text-green-300 hover:bg-green-300 hover:text-black transition-colors cursor-pointer"
+                  >
+                    <RotateCcw className="w-3 h-3" />
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={handleClose}
+                  className="shrink-0 px-2 py-0.5 bg-black text-green-400 hover:bg-green-300 hover:text-black text-[9px] font-black tracking-widest uppercase transition-colors flex items-center gap-1 cursor-pointer"
+                  aria-label="Fechar leitor"
+                >
+                  <X className="w-3 h-3" />
+                  <span className="hidden xs:inline">ESC</span>
+                </button>
+              </div>
             </div>
 
             {/* Metadata strip */}

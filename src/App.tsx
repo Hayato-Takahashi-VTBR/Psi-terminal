@@ -63,14 +63,26 @@ import {
   HardDrive,
 } from 'lucide-react';
 import { AdminFileManager, processUploadFile } from './components/AdminFileManager';
-import { AdminArgDashboard, type ArgEventRecord, type ArgProgressRecord, type GoldenTicketRecord } from './components/AdminArgDashboard';
+import { AdminArgDashboard, type ArgEventRecord, type ArgProgressRecord, type GoldenTicketRecord, type RamAttemptRecord } from './components/AdminArgDashboard';
 import { AdminUsersPanel } from './components/AdminUsersPanel';
 import { AdminRadioPanel } from './components/AdminRadioPanel';
 import { AdminSecretsPanel } from './components/AdminSecretsPanel';
 import { AdminFloppyPanel } from './components/AdminFloppyPanel';
+import { AdminRamPanel } from './components/AdminRamPanel';
+import { AdminLiveEventsPanel } from './components/AdminLiveEventsPanel';
+import { AdminBackupPanel } from './components/AdminBackupPanel';
+import { LiveCrtEmergencyOverlay } from './components/LiveCrtEmergencyOverlay';
 import { PlayerFilesPanel } from './components/PlayerFilesPanel';
 import { RadioControlStrip, type ActiveRadioState } from './components/RadioControlStrip';
-import { ScratchpadDrawer, type ScratchNote } from './components/ScratchpadDrawer';
+import {
+  MAX_PINNED_NOTES,
+  ScratchpadDrawer,
+  type ScratchNote,
+} from './components/ScratchpadDrawer';
+import {
+  getRamPopupDifficulty,
+  RamPopupMinigame,
+} from './components/RamPopupMinigame';
 import { RedactedText } from './components/RedactedText';
 import { PsiTridentIcon } from './components/PsiTridentIcon';
 import { GoldenTicketFacade } from './components/GoldenTicketFacade';
@@ -93,6 +105,7 @@ import {
   playKeyTick,
   playMorseMessage,
   playNewsRadio,
+  playPopupAlert,
   playRadioOverloadLoop,
   playRadioTune,
   playSafeMusicRadio,
@@ -145,6 +158,22 @@ import {
   type FloppyDiskFile,
   type FloppyDisksConfig,
 } from './utils/floppyDiskConfig';
+import {
+  DEFAULT_RAM_MINIGAME_CONFIG,
+  mergeRamMinigameConfig,
+  RAM_MINIGAME_COLLECTION,
+  RAM_MINIGAME_DOC_ID,
+  type RamMinigameConfig,
+} from './utils/ramMinigameConfig';
+import {
+  BUILTIN_DOSSIER_ENTRIES,
+  LIVE_ARG_EVENT_COLLECTION,
+  LIVE_ARG_EVENT_DOC_ID,
+  parseLiveArgEvent,
+  type InterceptedTransmissionRecord,
+  type LiveArgEventPayload,
+  type RemoteRamTierOption,
+} from './utils/liveArgEventsConfig';
 
 // --- Types ---
 interface FileItem {
@@ -177,7 +206,31 @@ interface UserProfile {
   lastProfileUpdateReset?: any;
   mainframeId: string;
   bio?: string;
+  pinnedNotes?: ScratchNote[];
 }
+
+const sanitizePinnedNotes = (raw: unknown): ScratchNote[] => {
+  if (!Array.isArray(raw)) return [];
+  const seen = new Set<string>();
+  const out: ScratchNote[] = [];
+  for (const n of raw) {
+    if (out.length >= MAX_PINNED_NOTES) break;
+    if (n && typeof n === 'object') {
+      const rec = n as Record<string, unknown>;
+      if (typeof rec.id === 'string' && rec.id.trim() && typeof rec.text === 'string' && rec.text.trim()) {
+        if (seen.has(rec.id)) continue;
+        seen.add(rec.id);
+        out.push({
+          id: rec.id.slice(0, 64),
+          text: rec.text.slice(0, 180),
+          time: typeof rec.time === 'string' ? rec.time.slice(0, 12) : '00:00',
+          pinned: true,
+        });
+      }
+    }
+  }
+  return out;
+};
 
 interface CommandOutput {
   id: string;
@@ -809,7 +862,10 @@ export default function App() {
   const readmeUpdateAttemptedRef = useRef(false);
   const radioOverloadRef = useRef(false);
   const radioOverloadCleanupRef = useRef<(() => void) | null>(null);
+  const radioTuneTokenRef = useRef(0);
   const pendingCrashNoticeRef = useRef<string | null>(null);
+  const pendingRamCrashNoticeRef = useRef<{ enigmaName: string | null; pinnedKept: number } | null>(null);
+  const lastRamMinigameAtRef = useRef(0);
   const newsIndexRef = useRef(0);
   const musicTrackIndexRef = useRef(0);
 
@@ -819,10 +875,43 @@ export default function App() {
     radioConfigRef.current = radioConfig;
   }, [radioConfig]);
   const [secretsConfig, setSecretsConfig] = useState<TerminalSecretsConfig>(DEFAULT_TERMINAL_SECRETS_CONFIG);
+  const [ramMinigameConfig, setRamMinigameConfig] = useState<RamMinigameConfig>(DEFAULT_RAM_MINIGAME_CONFIG);
+  const ramMinigameConfigRef = useRef<RamMinigameConfig>(DEFAULT_RAM_MINIGAME_CONFIG);
+  useEffect(() => {
+    ramMinigameConfigRef.current = ramMinigameConfig;
+  }, [ramMinigameConfig]);
+  const pinnedNotesHydratedUidRef = useRef<string | null>(null);
+  const lastSavedPinnedSigRef = useRef<string | null>(null);
   const [liveBroadcast, setLiveBroadcast] = useState<LiveBroadcastPayload | null>(null);
   const [liveBroadcastAudioActive, setLiveBroadcastAudioActive] = useState(false);
   const lastSeenBroadcastIdRef = useRef<string | null>(null);
   const liveBroadcastInitRef = useRef(false);
+  const [activeLiveArgEvent, setActiveLiveArgEvent] = useState<LiveArgEventPayload | null>(null);
+  const [overlayLiveArgEvent, setOverlayLiveArgEvent] = useState<LiveArgEventPayload | null>(null);
+  const lastSeenLiveArgEventIdRef = useRef<string | null>(null);
+  const liveArgEventInitRef = useRef(false);
+  const [interceptedTransmissions, setInterceptedTransmissions] = useState<InterceptedTransmissionRecord[]>(() => {
+    try {
+      const raw = sessionStorage.getItem('psi_intercepted_transmissions');
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) return parsed.slice(0, 20);
+      }
+    } catch {
+      // ignore storage errors
+    }
+    return [];
+  });
+  useEffect(() => {
+    try {
+      sessionStorage.setItem(
+        'psi_intercepted_transmissions',
+        JSON.stringify(interceptedTransmissions.slice(0, 20))
+      );
+    } catch {
+      // ignore storage errors
+    }
+  }, [interceptedTransmissions]);
   const [radioStripOpen, setRadioStripOpen] = useState(false);
   const [activeRadioState, setActiveRadioState] = useState<ActiveRadioState>({
     freqLabel: 'STANDBY',
@@ -831,25 +920,108 @@ export default function App() {
     playing: false,
   });
 
+  const [focusedWindow, setFocusedWindow] = useState<'radio' | 'notes'>('notes');
+  const [ramPopupAppearances, setRamPopupAppearances] = useState<number>(() => {
+    try {
+      const raw = localStorage.getItem('psi_ram_popup_appearances');
+      const parsed = raw ? Number(raw) : 0;
+      return Number.isFinite(parsed) && parsed > 0 ? Math.floor(parsed) : 0;
+    } catch {
+      return 0;
+    }
+  });
+  const [ramMinigameActive, setRamMinigameActive] = useState(false);
+  const ramPopupAppearancesRef = useRef(ramPopupAppearances);
+  const ramMinigameActiveRef = useRef(ramMinigameActive);
+  useEffect(() => {
+    ramPopupAppearancesRef.current = ramPopupAppearances;
+  }, [ramPopupAppearances]);
+  useEffect(() => {
+    ramMinigameActiveRef.current = ramMinigameActive;
+  }, [ramMinigameActive]);
+  const [ramMinigameAppearanceNum, setRamMinigameAppearanceNum] = useState(1);
+  const [ramMinigameTargetEnigma, setRamMinigameTargetEnigma] = useState<{
+    id: string;
+    name: string;
+  } | null>(null);
+
   const [scratchpadOpen, setScratchpadOpen] = useState(false);
   const [scratchNotes, setScratchNotes] = useState<ScratchNote[]>(() => {
+    const pinned: ScratchNote[] = [];
+    const volatile: ScratchNote[] = [];
+    try {
+      const rawPinned = localStorage.getItem('psi_pinned_notes');
+      if (rawPinned) {
+        const parsed = JSON.parse(rawPinned);
+        if (Array.isArray(parsed)) {
+          parsed.slice(0, MAX_PINNED_NOTES).forEach((n) => {
+            if (n && typeof n.id === 'string' && typeof n.text === 'string') {
+              pinned.push({
+                id: n.id,
+                text: n.text.slice(0, 180),
+                time: typeof n.time === 'string' ? n.time : '00:00',
+                pinned: true,
+              });
+            }
+          });
+        }
+      }
+    } catch {
+      // ignore storage errors
+    }
     try {
       const raw = sessionStorage.getItem('psi_session_notes');
-      if (!raw) return [];
-      const parsed = JSON.parse(raw);
-      return Array.isArray(parsed) ? parsed.slice(0, 30) : [];
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) {
+          parsed.slice(0, 30).forEach((n) => {
+            if (n && typeof n.id === 'string' && typeof n.text === 'string' && !n.pinned) {
+              if (!pinned.some((p) => p.id === n.id)) {
+                volatile.push({
+                  id: n.id,
+                  text: n.text.slice(0, 180),
+                  time: typeof n.time === 'string' ? n.time : '00:00',
+                  pinned: false,
+                });
+              }
+            }
+          });
+        }
+      }
     } catch {
-      return [];
+      // ignore storage errors
     }
+    return [...pinned, ...volatile].slice(0, 30);
   });
 
   useEffect(() => {
+    const pinned = scratchNotes.filter((n) => n.pinned).slice(0, MAX_PINNED_NOTES);
+    const volatile = scratchNotes.filter((n) => !n.pinned);
     try {
-      sessionStorage.setItem('psi_session_notes', JSON.stringify(scratchNotes));
+      localStorage.setItem('psi_pinned_notes', JSON.stringify(pinned));
+    } catch {
+      // ignore storage errors
+    }
+    try {
+      sessionStorage.setItem('psi_session_notes', JSON.stringify(volatile));
     } catch {
       // ignore storage errors
     }
   }, [scratchNotes]);
+
+  // Cloud sync pinned NOTAS.TXT notes per player account
+  useEffect(() => {
+    if (!user || pinnedNotesHydratedUidRef.current !== user.uid) return;
+    const pinned = scratchNotes.filter((n) => n.pinned).slice(0, MAX_PINNED_NOTES);
+    const sig = JSON.stringify(pinned);
+    if (sig === lastSavedPinnedSigRef.current) return;
+    lastSavedPinnedSigRef.current = sig;
+    updateDoc(doc(db, 'users', user.uid), {
+      pinnedNotes: pinned,
+    }).catch((err) => {
+      console.warn('Falha ao sincronizar notas fixadas na nuvem:', err);
+    });
+  }, [scratchNotes, user]);
 
   const addScratchNote = (rawText: string): boolean => {
     const text = rawText.trim().slice(0, 180);
@@ -860,8 +1032,40 @@ export default function App() {
       id: `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
       text,
       time,
+      pinned: false,
     };
-    setScratchNotes((prev) => [...prev.slice(-29), entry]);
+    setScratchNotes((prev) => {
+      const pinned = prev.filter((n) => n.pinned);
+      const volatile = prev.filter((n) => !n.pinned);
+      const maxVolatile = Math.max(0, 30 - pinned.length);
+      return [...pinned, ...volatile.slice(-(Math.max(0, maxVolatile - 1))), entry];
+    });
+    return true;
+  };
+
+  const updateScratchNote = (id: string, rawText: string): boolean => {
+    const text = rawText.trim().slice(0, 180);
+    if (!text) return false;
+    setScratchNotes((prev) =>
+      prev.map((n) => (n.id === id ? { ...n, text } : n))
+    );
+    return true;
+  };
+
+  const togglePinScratchNote = (id: string): boolean => {
+    const target = scratchNotes.find((n) => n.id === id);
+    if (!target) return false;
+    if (!target.pinned) {
+      const currentPinned = scratchNotes.filter((n) => n.pinned).length;
+      if (currentPinned >= MAX_PINNED_NOTES) {
+        playError();
+        return false;
+      }
+    }
+    setScratchNotes((prev) =>
+      prev.map((n) => (n.id === id ? { ...n, pinned: !n.pinned } : n))
+    );
+    playClick();
     return true;
   };
 
@@ -872,12 +1076,193 @@ export default function App() {
   };
 
   const clearScratchNotes = () => {
-    setScratchNotes([]);
+    // Preserve up to MAX_PINNED_NOTES pinned notes across wipes & forced reboots
+    setScratchNotes((prev) => prev.filter((n) => n.pinned).slice(0, MAX_PINNED_NOTES));
     try {
       sessionStorage.removeItem('psi_session_notes');
     } catch {
       // ignore storage errors
     }
+  };
+
+  const startRamPopupMinigame = (
+    enigmaFile?: { id: string; name: string } | null,
+    force = false,
+    overrideTier: RemoteRamTierOption = 'auto'
+  ) => {
+    if (ramMinigameActiveRef.current) return;
+    const cfg = ramMinigameConfigRef.current;
+    if (!force && !cfg.enabled) return;
+    const now = Date.now();
+    const cooldownMs = Math.max(5, cfg.cooldownSec || 22) * 1000;
+    if (!force && now - lastRamMinigameAtRef.current < cooldownMs) return;
+
+    let effectiveAppearance: number;
+    if (overrideTier === 1) {
+      effectiveAppearance = 1;
+      ramMinigameActiveRef.current = true;
+    } else if (overrideTier === 2) {
+      effectiveAppearance = Math.max(2, cfg.escalationStartTier2 || 3);
+      ramMinigameActiveRef.current = true;
+    } else if (overrideTier === 3) {
+      effectiveAppearance = Math.max(3, cfg.escalationStartTier3 || 5);
+      ramMinigameActiveRef.current = true;
+    } else {
+      const nextAppearance = ramPopupAppearancesRef.current + 1;
+      ramPopupAppearancesRef.current = nextAppearance;
+      ramMinigameActiveRef.current = true;
+      setRamPopupAppearances(nextAppearance);
+      try {
+        localStorage.setItem('psi_ram_popup_appearances', String(nextAppearance));
+      } catch {
+        // ignore storage errors
+      }
+      effectiveAppearance = nextAppearance;
+    }
+
+    setRamMinigameAppearanceNum(effectiveAppearance);
+    setRamMinigameTargetEnigma(
+      enigmaFile ? { id: enigmaFile.id, name: enigmaFile.name } : null
+    );
+    setRamMinigameActive(true);
+    const diff = getRamPopupDifficulty(effectiveAppearance, cfg);
+    addOutput(
+      `ALERTA DE MEMÓRIA: Popups maliciosos detectados (Nv.${diff.tier} ${diff.label})! Feche-os antes de estourar 640K!`,
+      'error'
+    );
+  };
+
+  const recordRamAttempt = (
+    outcome: 'win' | 'fail',
+    enigmaName: string | null,
+    solvedOverride?: { ids: string[]; names: string[] }
+  ) => {
+    if (!user) return;
+    const current = myArgProgressRef.current;
+    const diff = getRamPopupDifficulty(ramMinigameAppearanceNum, ramMinigameConfigRef.current);
+    const nowMs = Date.now();
+    const prevAttempts = Array.isArray(current?.ramAttempts) ? current!.ramAttempts! : [];
+    const nextAttempt: RamAttemptRecord = {
+      outcome,
+      tier: diff.tier,
+      atMs: nowMs,
+      enigmaName: enigmaName ? enigmaName.slice(0, 60) : null,
+    };
+    const nextAttempts = [nextAttempt, ...prevAttempts].slice(0, 30);
+    const prevWins = typeof current?.ramWins === 'number' && Number.isFinite(current.ramWins) ? current.ramWins : 0;
+    const prevFails = typeof current?.ramFails === 'number' && Number.isFinite(current.ramFails) ? current.ramFails : 0;
+    const nextWins = outcome === 'win' ? prevWins + 1 : prevWins;
+    const nextFails = outcome === 'fail' ? prevFails + 1 : prevFails;
+
+    const prevEvents = Array.isArray(current?.recentEvents) ? current!.recentEvents! : [];
+    const eventLabel =
+      outcome === 'win'
+        ? `Conteve vazamento de RAM (Nv.${diff.tier} ${diff.label})${enigmaName ? ` — ${enigmaName}` : ''}`
+        : `Estouro de RAM (Nv.${diff.tier} ${diff.label})${enigmaName ? ` — ${enigmaName}` : ''}`;
+    const eventType: ArgEventRecord['type'] = outcome === 'win' ? 'ram_win' : 'ram_fail';
+    const nextEvents: ArgEventRecord[] = [
+      { type: eventType, label: eventLabel.slice(0, 140), atMs: nowMs },
+      ...prevEvents,
+    ].slice(0, 20);
+
+    const solvedEnigmas = solvedOverride
+      ? solvedOverride.ids
+      : Array.isArray(current?.solvedEnigmas)
+        ? current!.solvedEnigmas
+        : [];
+    const solvedEnigmaNames = solvedOverride
+      ? solvedOverride.names
+      : Array.isArray(current?.solvedEnigmaNames)
+        ? current!.solvedEnigmaNames
+        : [];
+
+    void setDoc(
+      doc(db, 'arg_progress', user.uid),
+      {
+        uid: user.uid,
+        displayName: (profile?.displayName || user.displayName || 'Passageiro').slice(0, 100),
+        email: (user.email || '').slice(0, 150),
+        solvedEnigmas,
+        solvedEnigmaNames,
+        solvedCount: solvedEnigmas.length,
+        ramWins: nextWins,
+        ramFails: nextFails,
+        ramAttempts: nextAttempts,
+        ramLastOutcome: outcome,
+        ramLastAtMs: nowMs,
+        recentEvents: nextEvents,
+        lastActivityAt: serverTimestamp(),
+      },
+      { merge: true }
+    ).catch((err) => {
+      console.warn('Falha ao registrar estatística de RAM:', err);
+    });
+  };
+
+  const handleRamMinigameWin = () => {
+    const solvedTarget = ramMinigameTargetEnigma?.name || null;
+    recordRamAttempt('win', solvedTarget);
+    setRamMinigameActive(false);
+    setRamMinigameTargetEnigma(null);
+    lastRamMinigameAtRef.current = Date.now();
+    playSuccess();
+    addOutput(
+      'SISTEMA: Vazamento de RAM contido. Memória estabilizada (640K OK).',
+      'success'
+    );
+  };
+
+  const handleRamMinigameFail = () => {
+    const failedEnigma = ramMinigameTargetEnigma;
+    const pinnedKept = scratchNotes.filter((n) => n.pinned).length;
+    setRamMinigameActive(false);
+    setRamMinigameTargetEnigma(null);
+    lastRamMinigameAtRef.current = Date.now();
+    stopAllRadioAndCancelPending();
+    playError();
+
+    // Roll back the enigma the player was working on so they must redo it
+    let solvedOverride: { ids: string[]; names: string[] } | undefined;
+    if (failedEnigma) {
+      setUnlockedFileIds((prev) => prev.filter((id) => id !== failedEnigma.id));
+      if (user) {
+        const currentProgress = myArgProgressRef.current;
+        const currentIds = Array.isArray(currentProgress?.solvedEnigmas)
+          ? currentProgress!.solvedEnigmas
+          : [];
+        const currentNames = Array.isArray(currentProgress?.solvedEnigmaNames)
+          ? currentProgress!.solvedEnigmaNames
+          : [];
+        if (currentIds.includes(failedEnigma.id)) {
+          solvedOverride = {
+            ids: currentIds.filter((id) => id !== failedEnigma.id),
+            names: currentNames.filter((n) => n !== failedEnigma.name),
+          };
+        }
+      }
+    }
+
+    // Atomically record overflow stat + any rolled-back enigma progress
+    recordRamAttempt('fail', failedEnigma?.name || null, solvedOverride);
+
+    clearVolatileSessionStorage();
+    clearOutputQueue();
+    setHistory([]);
+    setCommandHistory([]);
+    setCommandHistoryIndex(-1);
+    clearScratchNotes();
+    setCurrentPath([]);
+    setCurrentDirName('root');
+    setView('terminal');
+    setViewerFile(null);
+    setLockedFile(null);
+    sessionRestoredRef.current = false;
+    pendingRamCrashNoticeRef.current = {
+      enigmaName: failedEnigma?.name || null,
+      pinnedKept,
+    };
+    bootSoundPlayedRef.current = true;
+    setBootSequenceDone(false);
   };
 
   const resetRadioState = () => {
@@ -889,13 +1274,37 @@ export default function App() {
     });
   };
 
+  const stopAllRadioAndCancelPending = () => {
+    radioTuneTokenRef.current += 1;
+    if (radioOverloadCleanupRef.current) {
+      const fn = radioOverloadCleanupRef.current;
+      radioOverloadCleanupRef.current = null;
+      fn();
+    }
+    radioOverloadRef.current = false;
+    setTerminalGlitchPulse(false);
+    setLiveBroadcastAudioActive(false);
+    stopActiveRadio();
+    resetRadioState();
+  };
+
   useEffect(() => {
-    return () => {
-      if (radioOverloadCleanupRef.current) {
-        radioOverloadCleanupRef.current();
-        radioOverloadCleanupRef.current = null;
-      }
+    if (!bootSequenceDone || isEnteringMainframe || !hasUnlockedFacade) {
+      stopAllRadioAndCancelPending();
+    }
+  }, [bootSequenceDone, isEnteringMainframe, hasUnlockedFacade]);
+
+  useEffect(() => {
+    const handleUnload = () => {
+      radioTuneTokenRef.current += 1;
       stopActiveRadio();
+    };
+    window.addEventListener('pagehide', handleUnload);
+    window.addEventListener('beforeunload', handleUnload);
+    return () => {
+      window.removeEventListener('pagehide', handleUnload);
+      window.removeEventListener('beforeunload', handleUnload);
+      stopAllRadioAndCancelPending();
     };
   }, []);
 
@@ -1042,6 +1451,7 @@ export default function App() {
       try {
         if (currentUser) {
           const userDoc = await getDoc(doc(db, 'users', currentUser.uid));
+          let authDisplayName = currentUser.displayName || 'Passageiro';
           if (userDoc.exists()) {
             const data = userDoc.data();
             const shouldBeAdmin = isUserAdmin(currentUser.email);
@@ -1091,7 +1501,42 @@ export default function App() {
               }
             }
             
+            authDisplayName = data.displayName || currentUser.displayName || 'Passageiro';
             setProfile({ ...data, email: currentUser.email || '' } as UserProfile);
+
+            // Hydrate pinned NOTAS.TXT notes from player's cloud profile
+            if (Array.isArray(data.pinnedNotes)) {
+              const cloudPinned = sanitizePinnedNotes(data.pinnedNotes);
+              setScratchNotes((prev) => {
+                const volatile = prev.filter((n) => !n.pinned && !cloudPinned.some((p) => p.id === n.id));
+                return [...cloudPinned, ...volatile].slice(0, 30);
+              });
+              lastSavedPinnedSigRef.current = JSON.stringify(cloudPinned);
+            } else {
+              // First login since cloud sync was introduced: migrate local pinned notes once
+              let migrated: ScratchNote[] = [];
+              try {
+                const rawLocal = localStorage.getItem('psi_pinned_notes');
+                if (rawLocal) {
+                  migrated = sanitizePinnedNotes(JSON.parse(rawLocal));
+                }
+              } catch {
+                // ignore storage errors
+              }
+              if (migrated.length > 0) {
+                setScratchNotes((prev) => {
+                  const volatile = prev.filter((n) => !n.pinned && !migrated.some((p) => p.id === n.id));
+                  return [...migrated, ...volatile].slice(0, 30);
+                });
+                updateDoc(doc(db, 'users', currentUser.uid), {
+                  pinnedNotes: migrated,
+                }).catch((err) => {
+                  console.warn('Falha ao migrar notas fixadas locais para a nuvem:', err);
+                });
+              }
+              lastSavedPinnedSigRef.current = JSON.stringify(migrated);
+            }
+            pinnedNotesHydratedUidRef.current = currentUser.uid;
           } else {
             const newProfile: any = {
               uid: currentUser.uid,
@@ -1103,13 +1548,18 @@ export default function App() {
               mainframeId: generateMainframeId()
             };
             await setDoc(doc(db, 'users', currentUser.uid), newProfile);
+            authDisplayName = newProfile.displayName || 'Passageiro';
             setProfile({ ...newProfile, email: currentUser.email || '' } as UserProfile);
+            lastSavedPinnedSigRef.current = JSON.stringify([]);
+            pinnedNotesHydratedUidRef.current = currentUser.uid;
           }
           if (!sessionRestoredRef.current) {
-            addOutput(`SISTEMA: Usuário ${currentUser.displayName || 'Passageiro'} autenticado.`, 'success');
+            addOutput(`SISTEMA: Usuário ${authDisplayName} autenticado.`, 'success');
           }
           sessionRestoredRef.current = true;
         } else {
+          pinnedNotesHydratedUidRef.current = null;
+          lastSavedPinnedSigRef.current = null;
           setProfile(null);
           if (!sessionRestoredRef.current) {
             addOutput('SISTEMA: Terminal desconectado. Digite "entrar" para se conectar.', 'error');
@@ -1475,6 +1925,30 @@ export default function App() {
     return () => unsub();
   }, [user]);
 
+  // --- Live RAM Popup Minigame Config Sync ---
+  useEffect(() => {
+    if (!user) {
+      setRamMinigameConfig(DEFAULT_RAM_MINIGAME_CONFIG);
+      return;
+    }
+    const ramRef = doc(db, RAM_MINIGAME_COLLECTION, RAM_MINIGAME_DOC_ID);
+    const unsub = onSnapshot(
+      ramRef,
+      (snap) => {
+        if (snap.exists()) {
+          setRamMinigameConfig(mergeRamMinigameConfig(snap.data()));
+        } else {
+          setRamMinigameConfig(DEFAULT_RAM_MINIGAME_CONFIG);
+        }
+      },
+      (err) => {
+        console.warn('Erro ao sincronizar configurações do minigame de RAM:', err);
+        setRamMinigameConfig(DEFAULT_RAM_MINIGAME_CONFIG);
+      }
+    );
+    return () => unsub();
+  }, [user]);
+
   // --- Live Floppy Disks / Driver Codes Config Sync ---
   useEffect(() => {
     if (!user) {
@@ -1575,8 +2049,109 @@ export default function App() {
     return () => unsub();
   }, [user]);
 
-  // --- Guard against stale async audio downloads when switching stations rapidly ---
-  const radioTuneTokenRef = useRef(0);
+  // --- Real-time Admin Live ARG Events (CRT Alerts, Narrative Drops & Remote RAM Trigger) ---
+  useEffect(() => {
+    if (!user) {
+      setActiveLiveArgEvent(null);
+      setOverlayLiveArgEvent(null);
+      liveArgEventInitRef.current = false;
+      lastSeenLiveArgEventIdRef.current = null;
+      return;
+    }
+
+    const evtRef = doc(db, LIVE_ARG_EVENT_COLLECTION, LIVE_ARG_EVENT_DOC_ID);
+    const unsub = onSnapshot(
+      evtRef,
+      (snap) => {
+        const payload = snap.exists() ? parseLiveArgEvent(snap.data()) : null;
+        if (!liveArgEventInitRef.current) {
+          // Avoid replaying stale alerts when opening/reloading the site
+          lastSeenLiveArgEventIdRef.current = payload?.id || null;
+          setActiveLiveArgEvent(payload?.active ? payload : null);
+          liveArgEventInitRef.current = true;
+          return;
+        }
+
+        if (!payload || !payload.active) {
+          setActiveLiveArgEvent(null);
+          return;
+        }
+
+        setActiveLiveArgEvent(payload);
+        if (payload.id === lastSeenLiveArgEventIdRef.current) return;
+        lastSeenLiveArgEventIdRef.current = payload.id;
+
+        const isForMe = payload.targetUid === 'all' || payload.targetUid === user.uid;
+        if (!isForMe) return;
+
+        if (payload.kind === 'ram_trigger') {
+          setView('terminal');
+          triggerTerminalGlitch(650, 0.9);
+          playPopupAlert();
+          addOutput(
+            `[INTERFERÊNCIA REMOTA] ${payload.title} — Conexão sob ataque!`,
+            'error'
+          );
+          startRamPopupMinigame(
+            payload.ramEnigmaLabel
+              ? { id: `remote_${payload.id}`, name: payload.ramEnigmaLabel }
+              : null,
+            true,
+            payload.ramForceTier
+          );
+          return;
+        }
+
+        // crt_alert or narrative_drop
+        setOverlayLiveArgEvent(payload);
+        setInterceptedTransmissions((prev) =>
+          [
+            {
+              id: payload.id,
+              chapterCode: payload.chapterCode,
+              title: payload.title,
+              message: payload.message,
+              clueHint: payload.clueHint,
+              severity: payload.severity,
+              kind: payload.kind as 'crt_alert' | 'narrative_drop',
+              receivedAtMs: Date.now(),
+            },
+            ...prev.filter((t) => t.id !== payload.id),
+          ].slice(0, 20)
+        );
+
+        const outType: CommandOutput['type'] =
+          payload.severity === 'critical'
+            ? 'error'
+            : payload.severity === 'warning'
+              ? 'output'
+              : 'success';
+        addOutput(`[${payload.chapterCode}] ${payload.title}`, outType);
+        if (payload.message) {
+          payload.message
+            .split('\n')
+            .map((l) => l.trim())
+            .filter(Boolean)
+            .forEach((l) => addOutput(`  ${l}`, outType));
+        }
+        if (payload.clueHint) {
+          addOutput(`  PISTA: ${payload.clueHint}`, 'success');
+        }
+
+        if (payload.triggerGlitch) {
+          triggerTerminalGlitch(payload.severity === 'critical' ? 950 : 650, 0.9);
+          playPopupAlert();
+        } else {
+          playTelemetryWhisper();
+        }
+      },
+      (err) => {
+        console.warn('Erro ao sincronizar eventos ao vivo do ARG:', err);
+      }
+    );
+
+    return () => unsub();
+  }, [user]);
 
   // --- Sync custom ambient loop (real uploaded/linked audio file) ---
   useEffect(() => {
@@ -1930,6 +2505,20 @@ export default function App() {
       stamp: item.stamp ?? null,
       audio: item.audio ?? null,
     });
+    if (item.isEnigma) {
+      const ramCfg = ramMinigameConfigRef.current;
+      const solvedIds = myArgProgressRef.current?.solvedEnigmas || [];
+      if (
+        ramCfg.enabled &&
+        ramCfg.triggerOnOpenUnsolved &&
+        solvedIds.length >= ramCfg.minSolvedToTrigger &&
+        !solvedIds.includes(item.id)
+      ) {
+        window.setTimeout(() => {
+          startRamPopupMinigame({ id: item.id, name: item.name });
+        }, 1200);
+      }
+    }
   };
 
   const attemptOpenItem = (item: FileItem, inlinePassword?: string) => {
@@ -2040,7 +2629,20 @@ export default function App() {
   };
 
   const handleLogout = async () => {
+    pinnedNotesHydratedUidRef.current = null;
+    lastSavedPinnedSigRef.current = null;
+    setRamMinigameActive(false);
+    setRamMinigameTargetEnigma(null);
+    ramMinigameActiveRef.current = false;
+    stopAllRadioAndCancelPending();
     await signOut(auth);
+    setScratchNotes([]);
+    try {
+      localStorage.removeItem('psi_pinned_notes');
+      sessionStorage.removeItem('psi_session_notes');
+    } catch {
+      // ignore storage errors
+    }
     clearOutputQueue();
     setViewerFile(null);
     setLockedFile(null);
@@ -2301,9 +2903,23 @@ export default function App() {
         if (enigmaFile.enigmaSolution && solution.toLowerCase() === enigmaFile.enigmaSolution.trim().toLowerCase()) {
           playEnigmaSolved();
           addOutput(`SUCESSO: Enigma "${solveName}" resolvido!`, 'success');
+          const prevSolvedCount = (myArgProgressRef.current?.solvedEnigmas || []).length;
+          const alreadySolved = (myArgProgressRef.current?.solvedEnigmas || []).includes(enigmaFile.id);
+          const nextSolvedCount = alreadySolved ? prevSolvedCount : prevSolvedCount + 1;
           await recordEnigmaSolved(enigmaFile);
           if (enigmaFile.enigmaNextMessage) {
             addOutput(`MENSAGEM DESBLOQUEADA: ${enigmaFile.enigmaNextMessage}`, 'success');
+          }
+          const ramCfg = ramMinigameConfigRef.current;
+          if (
+            ramCfg.enabled &&
+            ramCfg.triggerOnSolve &&
+            !alreadySolved &&
+            nextSolvedCount >= ramCfg.minSolvedToTrigger
+          ) {
+            window.setTimeout(() => {
+              startRamPopupMinigame({ id: enigmaFile.id, name: enigmaFile.name });
+            }, 900);
           }
         } else {
           playError();
@@ -3142,8 +3758,16 @@ export default function App() {
         addOutput(`  ID:       PSI-${profile?.mainframeId || '00000'}`);
         addOutput(`  NÍVEL:    ${roleLabel}`);
         addOutput(`  MONITOR:  ${CRT_THEME_META[crtTheme].title}`);
+        const pinnedNotesCount = scratchNotes.filter((n) => n.pinned).length;
+        const ramCfg = ramMinigameConfigRef.current;
+        const ramDiff = getRamPopupDifficulty(ramPopupAppearances + 1, ramCfg);
         addOutput(`  ENIGMAS:  ${solvedCount} decifrado(s)`);
-        addOutput(`  NOTAS:    ${scratchNotes.length} anotação(ões) na sessão`);
+        addOutput(`  NOTAS:    ${scratchNotes.length} anotação(ões) (${pinnedNotesCount}/${MAX_PINNED_NOTES} fixadas)`);
+        addOutput(
+          ramCfg.enabled
+            ? `  RAM/POP:  ${ramPopupAppearances} alerta(s) • Próx. Nv.${ramDiff.tier} (${ramDiff.label})`
+            : `  RAM/POP:  ${ramPopupAppearances} alerta(s) • Desativado pelo ADM`
+        );
         addOutput('================================================');
         break;
       }
@@ -3196,20 +3820,47 @@ export default function App() {
       case 'bloco': {
         const sub = (args[0] || '').toLowerCase();
         if (!sub || sub === 'ls' || sub === 'listar') {
+          const pinnedCount = scratchNotes.filter((n) => n.pinned).length;
           if (scratchNotes.length === 0) {
-            addOutput('BLOCO TEMPORÁRIO: Nenhuma anotação nesta sessão.');
-            addOutput('  Uso: notas add [texto]  |  notas rm [nº]  |  notas limpar');
+            addOutput('NOTAS.TXT: Nenhuma anotação registrada.');
+            addOutput(`  Uso: notas add [texto]  |  notas pin [nº]  |  notas rm [nº]  |  notas limpar`);
           } else {
-            addOutput(`BLOCO TEMPORÁRIO (${scratchNotes.length} anotação(ões) — memória volátil):`);
+            addOutput(`NOTAS.TXT (${scratchNotes.length} linha(s) • ${pinnedCount}/${MAX_PINNED_NOTES} fixadas na NVRAM):`);
             scratchNotes.forEach((n, idx) => {
-              addOutput(`  ${String(idx + 1).padStart(2, '0')}  [${n.time}] ${n.text}`);
+              addOutput(`  ${String(idx + 1).padStart(2, '0')}  ${n.pinned ? '[PIN] ' : ''}[${n.time}] ${n.text}`);
             });
           }
           break;
         }
+        if (sub === 'pin' || sub === 'fixar' || sub === 'unpin' || sub === 'desafixar') {
+          const targetIdx = Number(args[1]) - 1;
+          const targetNote = scratchNotes[targetIdx];
+          if (!Number.isInteger(targetIdx) || !targetNote) {
+            playError();
+            addOutput('ERRO: Informe o número válido da anotação (ex.: notas pin 1).', 'error');
+            break;
+          }
+          const ok = togglePinScratchNote(targetNote.id);
+          if (!ok) {
+            addOutput(`ERRO: Limite de ${MAX_PINNED_NOTES} notas fixadas atingido.`, 'error');
+          } else {
+            addOutput(
+              targetNote.pinned
+                ? `NOTAS.TXT: Linha ${String(targetIdx + 1).padStart(2, '0')} desafixada.`
+                : `NOTAS.TXT: Linha ${String(targetIdx + 1).padStart(2, '0')} fixada na NVRAM (salva após reinícios).`,
+              'success'
+            );
+          }
+          break;
+        }
         if (sub === 'limpar' || sub === 'clear') {
+          const pinnedCount = scratchNotes.filter((n) => n.pinned).length;
           clearScratchNotes();
-          addOutput('BLOCO TEMPORÁRIO: Todas as anotações da sessão foram apagadas.');
+          addOutput(
+            pinnedCount > 0
+              ? `NOTAS.TXT: Notas voláteis apagadas (${pinnedCount} fixada(s) preservada(s)).`
+              : 'NOTAS.TXT: Todas as anotações da sessão foram apagadas.'
+          );
           break;
         }
         if (sub === 'rm' || sub === 'apagar' || sub === 'del') {
@@ -3218,7 +3869,7 @@ export default function App() {
             playError();
             addOutput('ERRO: Informe o número válido da anotação (ex.: notas rm 1).', 'error');
           } else {
-            addOutput(`BLOCO TEMPORÁRIO: Anotação ${String(targetIdx + 1).padStart(2, '0')} removida.`);
+            addOutput(`NOTAS.TXT: Linha ${String(targetIdx + 1).padStart(2, '0')} removida.`);
           }
           break;
         }
@@ -3232,7 +3883,7 @@ export default function App() {
           break;
         }
         addScratchNote(noteText);
-        addOutput(`BLOCO TEMPORÁRIO: Anotação salva ("${noteText.trim().slice(0, 60)}").`, 'success');
+        addOutput(`NOTAS.TXT: Linha adicionada ("${noteText.trim().slice(0, 60)}").`, 'success');
         break;
       }
 
@@ -3264,15 +3915,7 @@ export default function App() {
         }
 
         if (lowerFreq === 'parar' || lowerFreq === 'stop' || lowerFreq === 'off' || lowerFreq === 'desligar') {
-          radioTuneTokenRef.current += 1;
-          stopActiveRadio();
-          if (radioOverloadCleanupRef.current) {
-            radioOverloadCleanupRef.current();
-            radioOverloadCleanupRef.current = null;
-          }
-          radioOverloadRef.current = false;
-          setTerminalGlitchPulse(false);
-          resetRadioState();
+          stopAllRadioAndCancelPending();
           addOutput('RECEPTOR: Transmissão silenciada. Aguardando nova sintonia.');
           break;
         }
@@ -3318,11 +3961,10 @@ export default function App() {
             void ensureErrorLog02();
           };
           const handleOverloadComplete = () => {
-            setTerminalGlitchPulse(false);
-            radioOverloadRef.current = false;
-            radioOverloadCleanupRef.current = null;
-            resetRadioState();
+            if (radioTuneTokenRef.current !== myToken) return;
+            stopAllRadioAndCancelPending();
             void ensureErrorLog02().finally(() => {
+              if (radioTuneTokenRef.current !== myToken + 1) return;
               const log2Name = files.find(isArgErrorLog02File)?.name || ARG_ERROR_LOG_02_NAME;
               // Wipe unsaved session state & volatile scratchpad so the auto-reboot feels authentic
               clearVolatileSessionStorage();
@@ -3394,8 +4036,12 @@ export default function App() {
               if (radioTuneTokenRef.current !== myToken) return;
               if (url) {
                 playCustomRadioAudio(url, {
-                  onEnded: () => resetRadioState(),
-                  onError: () => playChapelRadio(() => resetRadioState()),
+                  onEnded: () => {
+                    if (radioTuneTokenRef.current === myToken) resetRadioState();
+                  },
+                  onError: () => {
+                    if (radioTuneTokenRef.current === myToken) playChapelRadio(() => resetRadioState());
+                  },
                 });
               } else {
                 playChapelRadio(() => resetRadioState());
@@ -3431,8 +4077,12 @@ export default function App() {
               if (radioTuneTokenRef.current !== myToken) return;
               if (url) {
                 playCustomRadioAudio(url, {
-                  onEnded: () => resetRadioState(),
-                  onError: () => playNewsRadio(() => resetRadioState()),
+                  onEnded: () => {
+                    if (radioTuneTokenRef.current === myToken) resetRadioState();
+                  },
+                  onError: () => {
+                    if (radioTuneTokenRef.current === myToken) playNewsRadio(() => resetRadioState());
+                  },
                 });
               } else {
                 playNewsRadio(() => resetRadioState());
@@ -3563,8 +4213,12 @@ export default function App() {
               if (radioTuneTokenRef.current !== myToken) return;
               if (url) {
                 playCustomRadioAudio(url, {
-                  onEnded: () => resetRadioState(),
-                  onError: () => playStationBeaconRadio(() => resetRadioState()),
+                  onEnded: () => {
+                    if (radioTuneTokenRef.current === myToken) resetRadioState();
+                  },
+                  onError: () => {
+                    if (radioTuneTokenRef.current === myToken) playStationBeaconRadio(() => resetRadioState());
+                  },
                 });
               } else {
                 playStationBeaconRadio(() => resetRadioState());
@@ -3612,8 +4266,11 @@ export default function App() {
               if (url) {
                 playCustomRadioAudio(url, {
                   loop: Boolean(matchedCustomStation.loopAudio),
-                  onEnded: () => resetRadioState(),
+                  onEnded: () => {
+                    if (radioTuneTokenRef.current === myToken) resetRadioState();
+                  },
                   onError: () => {
+                    if (radioTuneTokenRef.current !== myToken) return;
                     if (matchedCustomStation.morseText) {
                       playMorseMessage(matchedCustomStation.morseText, 0.34, () => resetRadioState());
                     } else {
@@ -3791,10 +4448,60 @@ export default function App() {
         break;
       }
 
+      case 'dossie':
+      case 'transmissoes':
+      case 'capitulos': {
+        addOutput('================================================');
+        addOutput('DOSSIÊ DE TRANSMISSÕES // ARQUIVO PSI-DOS', 'success');
+        addOutput('------------------------------------------------');
+        BUILTIN_DOSSIER_ENTRIES.forEach((entry) => {
+          addOutput(`[${entry.code}] ${entry.title}`, 'success');
+          addOutput(`  ${entry.text}`);
+        });
+        if (interceptedTransmissions.length === 0) {
+          addOutput('------------------------------------------------');
+          addOutput('  (Nenhuma transmissão ao vivo interceptada nesta sessão.)');
+        } else {
+          addOutput('------------------------------------------------');
+          addOutput(`INTERCEPTAÇÕES AO VIVO (${interceptedTransmissions.length}):`, 'success');
+          interceptedTransmissions.slice(0, 8).forEach((t) => {
+            const hhmm = new Date(t.receivedAtMs).toLocaleTimeString('pt-BR', {
+              hour: '2-digit',
+              minute: '2-digit',
+            });
+            addOutput(`[${hhmm}] ${t.chapterCode} — ${t.title}`, t.severity === 'critical' ? 'error' : 'output');
+            if (t.clueHint) {
+              addOutput(`  PISTA: ${t.clueHint}`, 'success');
+            }
+          });
+        }
+        addOutput('================================================');
+        break;
+      }
+
+      case 'ramtest':
+      case 'popup': {
+        if (!isAdmin) {
+          playError();
+          addOutput('ERRO: Comando restrito ao administrador.', 'error');
+          break;
+        }
+        const sampleEnigma = viewerFile?.isEnigma
+          ? { id: viewerFile.id, name: viewerFile.name }
+          : files.find((f) => f.isEnigma) || null;
+        startRamPopupMinigame(
+          sampleEnigma ? { id: sampleEnigma.id, name: sampleEnigma.name } : null,
+          true
+        );
+        break;
+      }
+
       case 'reiniciar':
       case 'reboot':
-        stopActiveRadio();
-        resetRadioState();
+        setRamMinigameActive(false);
+        setRamMinigameTargetEnigma(null);
+        ramMinigameActiveRef.current = false;
+        stopAllRadioAndCancelPending();
         addOutput('SISTEMA: Reiniciando PSI-DOS...');
         bootSoundPlayedRef.current = true;
         sessionRestoredRef.current = false;
@@ -3832,7 +4539,7 @@ export default function App() {
               if (url) {
                 playCustomRadioAudio(url, {
                   onError: () => {
-                    if (customMatch.morseText) {
+                    if (radioTuneTokenRef.current === myToken && customMatch.morseText) {
                       playMorseMessage(customMatch.morseText, 0.34);
                     }
                   },
@@ -3964,6 +4671,26 @@ export default function App() {
           }
           setBootSequenceDone(true);
           setIsEnteringMainframe(false);
+          if (pendingRamCrashNoticeRef.current) {
+            const info = pendingRamCrashNoticeRef.current;
+            pendingRamCrashNoticeRef.current = null;
+            addOutput(
+              'ALERTA CRÍTICO: Estouro de RAM (640K). Console reiniciado automaticamente.',
+              'error'
+            );
+            if (info.enigmaName) {
+              addOutput(
+                `AVISO: O progresso do enigma "${info.enigmaName}" foi perdido — refaça-o.`,
+                'error'
+              );
+            }
+            if (info.pinnedKept > 0) {
+              addOutput(
+                `SISTEMA: ${info.pinnedKept} nota(s) fixada(s) em NOTAS.TXT foram preservadas na NVRAM.`,
+                'success'
+              );
+            }
+          }
           if (pendingCrashNoticeRef.current) {
             const log2Name = pendingCrashNoticeRef.current;
             pendingCrashNoticeRef.current = null;
@@ -4161,14 +4888,14 @@ export default function App() {
                 <div className="flex items-center gap-2 sm:gap-3 bg-black/40 px-2 py-1 sm:px-3 sm:py-1.5 border border-green-900/30 rounded-sm group cursor-pointer hover:border-green-500 transition-colors" onClick={() => setView('profile')}>
                   <div className="w-5 h-5 sm:w-6 sm:h-6 bg-green-950 border border-green-900 overflow-hidden shrink-0 group-hover:border-green-500 transition-colors">
                     {profile?.photoURL ? (
-                      <img src={profile.photoURL} alt={user.displayName || ''} className="w-full h-full object-cover" referrerPolicy="no-referrer" />
+                      <img src={profile.photoURL} alt={profile?.displayName || user.displayName || ''} className="w-full h-full object-cover" referrerPolicy="no-referrer" />
                     ) : (
                       <UserIcon className="w-3 h-3 sm:w-4 sm:h-4 m-1 text-green-500 opacity-50" />
                     )}
                   </div>
                   <div className="flex flex-col">
                     <span className={`text-[9px] sm:text-[10px] font-black tracking-tight leading-none ${profile?.role === 'admin' ? 'text-amber-500' : 'text-green-400'}`}>
-                      {user.displayName?.toUpperCase()}
+                      {(profile?.displayName || user.displayName || 'Passageiro').toUpperCase()}
                     </span>
                     <span className="text-[7px] sm:text-[8px] opacity-40 font-bold tracking-widest uppercase">
                       {profile?.role === 'admin' ? 'admin' : 'usuário'}
@@ -4327,42 +5054,6 @@ export default function App() {
                       <span className="hidden lg:inline opacity-35">|</span>
                       <span className="hidden lg:inline">80×25 {CRT_THEME_META[crtTheme].mode}</span>
                     </div>
-                  </div>
-                  <div className="px-2 pt-2 sm:px-3 shrink-0 empty:hidden">
-                    <RadioControlStrip
-                      open={radioStripOpen}
-                      onClose={() => setRadioStripOpen(false)}
-                      radioState={activeRadioState}
-                      isMuted={isMuted}
-                      onToggleMute={toggleMute}
-                      onTunePreset={(freq) => void executeCommand(`freq ${freq}`)}
-                      onStopRadio={() => void executeCommand('freq parar')}
-                      stationLabels={{
-                        chapel: 'Capela',
-                        music: 'Neblina FM',
-                        news: 'Corujão AM',
-                        station: 'Estação',
-                      }}
-                      extraPresets={radioConfig.customStations
-                        .filter((s) => s.showInDial)
-                        .map((s) => ({
-                          freq: s.frequency,
-                          short: `${s.frequency} ${s.band}`,
-                          title: s.name,
-                        }))}
-                    />
-                    <ScratchpadDrawer
-                      open={scratchpadOpen}
-                      onClose={() => setScratchpadOpen(false)}
-                      notes={scratchNotes}
-                      onAddNote={(txt) => {
-                        addScratchNote(txt);
-                      }}
-                      onRemoveNote={(idx) => {
-                        removeScratchNoteAt(idx);
-                      }}
-                      onClearNotes={clearScratchNotes}
-                    />
                   </div>
                   <main 
                     ref={terminalContainerRef}
@@ -5321,6 +6012,62 @@ export default function App() {
                 />
               )}
 
+              {/* Configurable RAM Popup Minigame Panel */}
+              {user && (
+                <AdminRamPanel
+                  config={ramMinigameConfig}
+                  userId={user.uid}
+                  argProgress={argProgressList}
+                  localAppearances={ramPopupAppearances}
+                  onTriggerTest={() => {
+                    setView('terminal');
+                    const sample = viewerFile?.isEnigma
+                      ? { id: viewerFile.id, name: viewerFile.name }
+                      : files.find((f) => f.isEnigma) || null;
+                    window.setTimeout(() => {
+                      startRamPopupMinigame(
+                        sample ? { id: sample.id, name: sample.name } : null,
+                        true
+                      );
+                    }, 120);
+                  }}
+                  onResetLocalAppearances={() => {
+                    ramPopupAppearancesRef.current = 0;
+                    setRamPopupAppearances(0);
+                    try {
+                      localStorage.removeItem('psi_ram_popup_appearances');
+                    } catch {
+                      // ignore storage errors
+                    }
+                    addOutput('ADM: Contador local de aparições de RAM zerado.', 'success');
+                  }}
+                  onLog={(msg, type) => addOutput(msg, type)}
+                />
+              )}
+
+              {/* Live ARG Events & Remote CRT Alerts / RAM Triggers */}
+              {user && (
+                <AdminLiveEventsPanel
+                  userId={user.uid}
+                  users={allUsers}
+                  activeLiveEvent={activeLiveArgEvent}
+                  onPreviewLocal={(evt) => setOverlayLiveArgEvent(evt)}
+                  onLog={(msg, type) => addOutput(msg, type)}
+                />
+              )}
+
+              {/* ADM JSON Config Backup & Selective Restore */}
+              {user && (
+                <AdminBackupPanel
+                  userId={user.uid}
+                  radioConfig={radioConfig}
+                  secretsConfig={secretsConfig}
+                  floppyConfig={floppyConfig}
+                  ramConfig={ramMinigameConfig}
+                  onLog={(msg, type) => addOutput(msg, type)}
+                />
+              )}
+
               {/* Compact Secondary Admin Tools */}
               <div className={`grid grid-cols-1 ${showInstallBtn ? 'md:grid-cols-2' : ''} gap-4`}>
                 {/* Fachada do Bilhete */}
@@ -5422,6 +6169,68 @@ export default function App() {
           </div>
         )}
       </AnimatePresence>
+
+      {/* Floating Draggable Radio Control Window */}
+      <RadioControlStrip
+        open={radioStripOpen}
+        onClose={() => setRadioStripOpen(false)}
+        radioState={activeRadioState}
+        isMuted={isMuted}
+        onToggleMute={toggleMute}
+        onTunePreset={(freq) => void executeCommand(`freq ${freq}`)}
+        onStopRadio={() => void executeCommand('freq parar')}
+        stationLabels={{
+          chapel: 'Capela',
+          music: 'Neblina FM',
+          news: 'Corujão AM',
+          station: 'Estação',
+        }}
+        extraPresets={radioConfig.customStations
+          .filter((s) => s.showInDial)
+          .map((s) => ({
+            freq: s.frequency,
+            short: `${s.frequency} ${s.band}`,
+            title: s.name,
+          }))}
+        zIndex={focusedWindow === 'radio' ? 78 : 75}
+        onFocus={() => setFocusedWindow('radio')}
+      />
+
+      {/* Floating Draggable Editable TXT Notepad */}
+      <ScratchpadDrawer
+        open={scratchpadOpen}
+        onClose={() => setScratchpadOpen(false)}
+        notes={scratchNotes}
+        onAddNote={(txt) => {
+          addScratchNote(txt);
+        }}
+        onUpdateNote={(id, txt) => {
+          updateScratchNote(id, txt);
+        }}
+        onTogglePin={(id) => togglePinScratchNote(id)}
+        onRemoveNote={(idx) => {
+          removeScratchNoteAt(idx);
+        }}
+        onClearNotes={clearScratchNotes}
+        zIndex={focusedWindow === 'notes' ? 78 : 75}
+        onFocus={() => setFocusedWindow('notes')}
+      />
+
+      {/* Escalating RAM-Drain Popup Minigame */}
+      <RamPopupMinigame
+        active={ramMinigameActive}
+        appearanceNumber={ramMinigameAppearanceNum}
+        config={ramMinigameConfig}
+        enigmaName={ramMinigameTargetEnigma?.name || null}
+        onWin={handleRamMinigameWin}
+        onFail={handleRamMinigameFail}
+      />
+
+      {/* Real-Time CRT Emergency Alert / Narrative Intercept Overlay */}
+      <LiveCrtEmergencyOverlay
+        event={overlayLiveArgEvent}
+        onDismiss={() => setOverlayLiveArgEvent(null)}
+      />
 
       {/* Retro File Viewer Modal (VISOR.EXE) */}
       <RetroFileViewer

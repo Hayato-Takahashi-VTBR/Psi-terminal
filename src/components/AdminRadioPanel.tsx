@@ -81,12 +81,15 @@ export const AdminRadioPanel: React.FC<AdminRadioPanelProps> = ({
   const [liveAudio, setLiveAudio] = useState<AudioAssetRef | null>(null);
   const [liveSending, setLiveSending] = useState(false);
 
+  const previewTokenRef = useRef(0);
+
   useEffect(() => {
     setDraft(config);
   }, [config]);
 
   useEffect(() => {
     return () => {
+      previewTokenRef.current += 1;
       stopActiveRadio();
     };
   }, []);
@@ -175,6 +178,7 @@ export const AdminRadioPanel: React.FC<AdminRadioPanelProps> = ({
 
   const handleRemovePlaylistTrack = async (track: CustomAudioTrack) => {
     if (activePreviewId === track.id) {
+      previewTokenRef.current += 1;
       stopActiveRadio();
       setActivePreviewId(null);
     }
@@ -191,27 +195,35 @@ export const AdminRadioPanel: React.FC<AdminRadioPanelProps> = ({
 
   const handlePreviewPlaylistTrack = async (track: CustomAudioTrack) => {
     if (activePreviewId === track.id) {
+      previewTokenRef.current += 1;
       stopActiveRadio();
       setActivePreviewId(null);
       return;
     }
+    const token = ++previewTokenRef.current;
     setTrackError(null);
     const url = await resolveAudioSourceUrl(track);
+    if (previewTokenRef.current !== token) return;
     if (!url) {
       setTrackError('Não foi possível carregar este áudio.');
       return;
     }
     setActivePreviewId(track.id);
     playCustomRadioAudio(url, {
-      onEnded: () => setActivePreviewId(null),
+      onEnded: () => {
+        if (previewTokenRef.current === token) setActivePreviewId(null);
+      },
       onError: () => {
-        setTrackError('Navegador não conseguiu reproduzir este arquivo ou link.');
-        setActivePreviewId(null);
+        if (previewTokenRef.current === token) {
+          setTrackError('Navegador não conseguiu reproduzir este arquivo ou link.');
+          setActivePreviewId(null);
+        }
       },
     });
   };
 
   const handleResetDefaults = () => {
+    previewTokenRef.current += 1;
     stopActiveRadio();
     setActivePreviewId(null);
     setDraft({

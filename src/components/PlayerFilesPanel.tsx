@@ -541,11 +541,30 @@ export const PlayerFilesPanel: React.FC<PlayerFilesPanelProps> = ({
           )}
 
           {/* Selected mounted disk contents */}
-          {selectedMountedDisk && (
-            <div className="border-t border-green-800/70 pt-3 space-y-2">
+          {selectedMountedDisk && (() => {
+            const isSealedComboDisk = (selectedMountedDisk.requiresDiskIds || []).length > 0;
+            return (
+            <div
+              className={`space-y-2 ${
+                isSealedComboDisk
+                  ? 'border border-amber-600/80 bg-amber-950/15 p-3'
+                  : 'border-t border-green-800/70 pt-3'
+              }`}
+            >
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="text-[10px] font-bold uppercase tracking-[0.18em] text-green-300">
-                  Conteúdo de {selectedMountedDisk.driveLabel}\ [{selectedMountedDisk.label}]
+                <div className="flex flex-wrap items-center gap-2 min-w-0">
+                  <div
+                    className={`text-[10px] font-bold uppercase tracking-[0.18em] ${
+                      isSealedComboDisk ? 'text-amber-300' : 'text-green-300'
+                    }`}
+                  >
+                    Conteúdo de {selectedMountedDisk.driveLabel}\ [{selectedMountedDisk.label}]
+                  </div>
+                  {isSealedComboDisk && (
+                    <span className="px-1.5 py-0.5 border border-amber-500/90 bg-amber-950/60 text-amber-200 text-[8px] font-bold uppercase tracking-[0.18em]">
+                      ARQUIVO SELADO
+                    </span>
+                  )}
                 </div>
                 <button
                   type="button"
@@ -629,7 +648,8 @@ export const PlayerFilesPanel: React.FC<PlayerFilesPanelProps> = ({
                 </div>
               )}
             </div>
-          )}
+            );
+          })()}
         </section>
 
         {/* Inline password unlock prompt */}

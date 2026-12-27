@@ -162,7 +162,8 @@ const scheduleNoiseTransient = (
   freq: number,
   Q: number,
   peakGain: number,
-  filterType: BiquadFilterType = 'bandpass'
+  filterType: BiquadFilterType = 'bandpass',
+  destination?: AudioNode
 ): void => {
   const buf = getNoiseBuffer(ctx);
   const maxOffset = Math.max(0, buf.duration - duration - 0.02);
@@ -183,7 +184,7 @@ const scheduleNoiseTransient = (
 
   src.connect(filter);
   filter.connect(gain);
-  gain.connect(ctx.destination);
+  gain.connect(destination || ctx.destination);
   src.start(start, offset, duration + 0.005);
 };
 
@@ -195,7 +196,8 @@ const scheduleBodyThud = (
   endFreq: number,
   duration: number,
   peakGain: number,
-  type: OscillatorType = 'sine'
+  type: OscillatorType = 'sine',
+  destination?: AudioNode
 ): void => {
   const osc = ctx.createOscillator();
   const gain = ctx.createGain();
@@ -208,7 +210,7 @@ const scheduleBodyThud = (
   gain.gain.exponentialRampToValueAtTime(0.0001, start + duration);
 
   osc.connect(gain);
-  gain.connect(ctx.destination);
+  gain.connect(destination || ctx.destination);
   osc.start(start);
   osc.stop(start + duration + 0.006);
 };
@@ -670,10 +672,27 @@ let activeRadioStop: (() => void) | null = null;
 let activeRadioVolGain: GainNode | null = null;
 let activeRadioEndTimer: number | null = null;
 let activeRadioAudio: HTMLAudioElement | null = null;
+const activeRadioAudios = new Set<HTMLAudioElement>();
 let customAmbientUrl: string | null = null;
 let customAmbientAudio: HTMLAudioElement | null = null;
 let customAmbientFadeTimer: number | null = null;
 let isAmbientDucked = false;
+
+const killRadioAudioElement = (el: HTMLAudioElement): void => {
+  activeRadioAudios.delete(el);
+  try {
+    el.pause();
+    el.currentTime = 0;
+  } catch {
+    // ignore pause/seek errors
+  }
+  try {
+    el.removeAttribute('src');
+    el.load();
+  } catch {
+    // ignore unload errors
+  }
+};
 
 const getRadioGainScalar = (): number => getRadioVolume() / 100;
 const getAmbientGainScalar = (): number => getAmbientVolume() / 100;
@@ -849,17 +868,6 @@ export const stopActiveRadio = (): void => {
       // ignore cleanup errors
     }
   }
-  if (activeRadioAudio) {
-    const el = activeRadioAudio;
-    activeRadioAudio = null;
-    try {
-      el.pause();
-      el.removeAttribute('src');
-      el.load();
-    } catch {
-      // ignore cleanup errors
-    }
-  }
   if (activeRadioStop) {
     const fn = activeRadioStop;
     activeRadioStop = null;
@@ -868,6 +876,16 @@ export const stopActiveRadio = (): void => {
     } catch {
       // ignore cleanup errors
     }
+  }
+  if (activeRadioAudio) {
+    const el = activeRadioAudio;
+    activeRadioAudio = null;
+    killRadioAudioElement(el);
+  }
+  if (activeRadioAudios.size > 0) {
+    const leftover = Array.from(activeRadioAudios);
+    activeRadioAudios.clear();
+    leftover.forEach((el) => killRadioAudioElement(el));
   }
   updateAmbientDucking();
 };
@@ -1219,9 +1237,33 @@ export const playCustomRadioAudio = (
   audio.volume = getRadioGainScalar();
   audio.muted = isSoundMuted();
   activeRadioAudio = audio;
+  activeRadioAudios.add(audio);
   const vintageChain = attachVintageHissBed();
+  let disposed = false;
+
+  const handleEnded = () => {
+    if (disposed || activeRadioAudio !== audio) return;
+    disposed = true;
+    teardownSelf();
+    killRadioAudioElement(audio);
+    updateAmbientDucking();
+    options?.onEnded?.();
+  };
+
+  const handleError = () => {
+    if (disposed || activeRadioAudio !== audio) return;
+    disposed = true;
+    console.warn('Falha ao carregar áudio da rádio:', url);
+    teardownSelf();
+    killRadioAudioElement(audio);
+    updateAmbientDucking();
+    options?.onError?.();
+  };
 
   const teardownSelf = () => {
+    audio.removeEventListener('ended', handleEnded);
+    audio.removeEventListener('error', handleError);
+    activeRadioAudios.delete(audio);
     if (vintageChain) {
       if (activeVintageChain === vintageChain) {
         activeVintageChain = null;
@@ -1237,42 +1279,26 @@ export const playCustomRadioAudio = (
   };
 
   const stop = () => {
+    if (disposed) return;
+    disposed = true;
     teardownSelf();
-    try {
-      audio.pause();
-      audio.removeAttribute('src');
-      audio.load();
-    } catch {
-      // ignore
-    }
+    killRadioAudioElement(audio);
     updateAmbientDucking();
   };
 
-  audio.addEventListener('ended', () => {
-    if (activeRadioAudio === audio) {
-      teardownSelf();
-      updateAmbientDucking();
-      options?.onEnded?.();
-    }
-  });
-  audio.addEventListener('error', () => {
-    if (activeRadioAudio === audio) {
-      console.warn('Falha ao carregar áudio da rádio:', url);
-      teardownSelf();
-      updateAmbientDucking();
-      options?.onError?.();
-    }
-  });
+  audio.addEventListener('ended', handleEnded);
+  audio.addEventListener('error', handleError);
 
   activeRadioStop = stop;
   updateAmbientDucking();
   audio.play().catch((err) => {
-    if (activeRadioAudio === audio) {
-      console.warn('Falha ao reproduzir áudio da rádio:', err);
-      teardownSelf();
-      updateAmbientDucking();
-      options?.onError?.();
-    }
+    if (disposed || activeRadioAudio !== audio) return;
+    disposed = true;
+    console.warn('Falha ao reproduzir áudio da rádio:', err);
+    teardownSelf();
+    killRadioAudioElement(audio);
+    updateAmbientDucking();
+    options?.onError?.();
   });
   return stop;
 };
@@ -1292,13 +1318,64 @@ export const playCustomOverloadAudio = (
   audio.volume = getRadioGainScalar();
   audio.muted = isSoundMuted();
   activeRadioAudio = audio;
+  activeRadioAudios.add(audio);
   const vintageChain = attachVintageHissBed();
 
+  let disposed = false;
   let overloadFired = false;
   let completeFired = false;
-  const cleanup = () => {
+  let fallbackCompleteTimer: number | null = null;
+  let scheduledFromMetadata = false;
+
+  const clearAllTimers = () => {
+    if (fallbackCompleteTimer !== null) {
+      window.clearTimeout(fallbackCompleteTimer);
+      fallbackCompleteTimer = null;
+    }
     timers.forEach((t) => window.clearTimeout(t));
     timers.length = 0;
+  };
+
+  const scheduleFallbackReboot = () => {
+    if (disposed || scheduledFromMetadata) return;
+    clearAllTimers();
+    timers.push(window.setTimeout(fireOverload, Math.max(1200, fallbackDurMs - leadMs)));
+    fallbackCompleteTimer = window.setTimeout(fireComplete, fallbackDurMs);
+  };
+
+  const handleLoadedMetadata = () => {
+    if (disposed || !options?.playUntilEnd) return;
+    if (Number.isFinite(audio.duration) && audio.duration > 1.5) {
+      scheduledFromMetadata = true;
+      if (fallbackCompleteTimer !== null) {
+        window.clearTimeout(fallbackCompleteTimer);
+        fallbackCompleteTimer = null;
+      }
+      const durMs = Math.min(300000, Math.round(audio.duration * 1000));
+      const glitchAt = Math.max(500, durMs - 1450);
+      timers.push(window.setTimeout(fireOverload, glitchAt));
+      fallbackCompleteTimer = window.setTimeout(fireComplete, durMs + 1500);
+    }
+  };
+
+  const handleEnded = () => {
+    if (disposed) return;
+    fireComplete();
+  };
+
+  const handleError = () => {
+    if (disposed) return;
+    scheduleFallbackReboot();
+  };
+
+  const cleanup = () => {
+    if (disposed) return;
+    disposed = true;
+    clearAllTimers();
+    audio.removeEventListener('loadedmetadata', handleLoadedMetadata);
+    audio.removeEventListener('ended', handleEnded);
+    audio.removeEventListener('error', handleError);
+    activeRadioAudios.delete(audio);
     if (vintageChain) {
       if (activeVintageChain === vintageChain) {
         activeVintageChain = null;
@@ -1311,61 +1388,45 @@ export const playCustomOverloadAudio = (
     if (activeRadioStop === cleanup) {
       activeRadioStop = null;
     }
-    try {
-      audio.pause();
-      audio.removeAttribute('src');
-      audio.load();
-    } catch {
-      // ignore
-    }
+    killRadioAudioElement(audio);
     updateAmbientDucking();
   };
 
   const fireOverload = () => {
-    if (overloadFired) return;
+    if (disposed || overloadFired) return;
     overloadFired = true;
     onOverload?.();
   };
+
   const fireComplete = () => {
-    if (completeFired) return;
+    if (disposed || completeFired) return;
     completeFired = true;
     fireOverload();
-    if (activeRadioStop === cleanup) {
-      cleanup();
-    }
+    cleanup();
     onComplete?.();
   };
 
   const fallbackDurMs = Math.max(4000, Math.min(180000, Math.round((options?.durationSec ?? 7) * 1000)));
   const leadMs = Math.min(1450, Math.floor(fallbackDurMs * 0.35));
 
+  audio.addEventListener('loadedmetadata', handleLoadedMetadata);
+  audio.addEventListener('ended', handleEnded);
+  audio.addEventListener('error', handleError);
+
   if (options?.playUntilEnd) {
-    audio.addEventListener('loadedmetadata', () => {
-      if (Number.isFinite(audio.duration) && audio.duration > 2) {
-        const durMs = Math.min(300000, Math.round(audio.duration * 1000));
-        const glitchAt = Math.max(1000, durMs - 1450);
-        timers.push(window.setTimeout(fireOverload, glitchAt));
-      }
-    });
-    audio.addEventListener('ended', () => {
-      fireComplete();
-    });
-    audio.addEventListener('error', () => {
-      timers.push(window.setTimeout(fireOverload, Math.max(1200, fallbackDurMs - leadMs)));
-      timers.push(window.setTimeout(fireComplete, fallbackDurMs));
-    });
-    timers.push(window.setTimeout(fireComplete, Math.max(fallbackDurMs, 15000)));
+    // Generous safety cap until loadedmetadata supplies exact track duration
+    fallbackCompleteTimer = window.setTimeout(fireComplete, 300000);
   } else {
     timers.push(window.setTimeout(fireOverload, Math.max(1200, fallbackDurMs - leadMs)));
-    timers.push(window.setTimeout(fireComplete, fallbackDurMs));
+    fallbackCompleteTimer = window.setTimeout(fireComplete, fallbackDurMs);
   }
 
   activeRadioStop = cleanup;
   updateAmbientDucking();
   audio.play().catch(() => {
+    if (disposed) return;
     if (options?.playUntilEnd) {
-      timers.push(window.setTimeout(fireOverload, Math.max(1200, fallbackDurMs - leadMs)));
-      timers.push(window.setTimeout(fireComplete, fallbackDurMs));
+      scheduleFallbackReboot();
     }
   });
   return cleanup;
@@ -1607,25 +1668,45 @@ export const playRadioOverloadLoop = (
 ): (() => void) => {
   stopActiveRadio();
   const timers: number[] = [];
+  let disposed = false;
+  let stopAudioGraph: (() => void) | null = null;
   const cleanup = () => {
+    if (disposed) return;
+    disposed = true;
     timers.forEach((t) => window.clearTimeout(t));
     timers.length = 0;
+    if (stopAudioGraph) {
+      const fn = stopAudioGraph;
+      stopAudioGraph = null;
+      fn();
+    }
+    if (activeRadioStop === cleanup) {
+      activeRadioStop = null;
+    }
+    activeRadioVolGain = null;
+    updateAmbientDucking();
   };
 
   // Fallback timing even if audio is muted so the gameplay sequence always works
   const overloadMs = 5400;
   const completeMs = 6850;
   if (onOverload) {
-    timers.push(window.setTimeout(onOverload, overloadMs));
+    timers.push(
+      window.setTimeout(() => {
+        if (!disposed) onOverload();
+      }, overloadMs)
+    );
   }
   timers.push(
     window.setTimeout(() => {
-      activeRadioVolGain = null;
-      activeRadioStop = null;
-      updateAmbientDucking();
+      if (disposed) return;
+      cleanup();
       onComplete?.();
     }, completeMs)
   );
+
+  activeRadioStop = cleanup;
+  updateAmbientDucking();
 
   const ctx = getAudioContext();
   if (!ctx) return cleanup;
@@ -1740,9 +1821,9 @@ export const playRadioOverloadLoop = (
     if (!hit) return;
     const t = now + idx * step;
     if (hit === 'shaker') {
-      scheduleNoiseTransient(ctx, t, 0.025, 3100, 1.5, 0.014);
+      scheduleNoiseTransient(ctx, t, 0.025, 3100, 1.5, 0.014, 'bandpass', master);
     } else {
-      scheduleBodyThud(ctx, t, 140, 56, 0.05, 0.025, 'sine');
+      scheduleBodyThud(ctx, t, 140, 56, 0.05, 0.025, 'sine', master);
     }
   });
 
@@ -1765,23 +1846,21 @@ export const playRadioOverloadLoop = (
   droop.stop(crashAt + 1.3);
 
   [0, 0.16, 0.34, 0.56].forEach((offset, i) => {
-    scheduleNoiseTransient(ctx, crashAt + offset, 0.1, 1450 - i * 210, 2.0, 0.048);
+    scheduleNoiseTransient(ctx, crashAt + offset, 0.1, 1450 - i * 210, 2.0, 0.048, 'bandpass', master);
   });
 
-  const fullStop = () => {
-    cleanup();
+  stopAudioGraph = () => {
     try {
       master.gain.cancelScheduledValues(ctx.currentTime);
       master.gain.setValueAtTime(0.0001, ctx.currentTime);
       staticSrc.stop();
       master.disconnect();
+      volNode.disconnect();
     } catch {
       // ignore
     }
   };
-  activeRadioStop = fullStop;
-  updateAmbientDucking();
-  return fullStop;
+  return cleanup;
 };
 
 /**
@@ -1979,7 +2058,7 @@ export const playNewsRadio = (onEnded?: () => void): void => {
   for (let i = 0; i < 48; i++) {
     if (i % 7 === 0) continue; // brief word gap
     const t = now + 0.72 + i * 0.145;
-    scheduleNoiseTransient(ctx, t, 0.012, 1850 + ((i % 4) * 260), 2.5, 0.016);
+    scheduleNoiseTransient(ctx, t, 0.012, 1850 + ((i % 4) * 260), 2.5, 0.016, 'bandpass', master);
   }
 
   activeRadioStop = () => {
@@ -2108,9 +2187,9 @@ export const playSafeMusicRadio = (onEnded?: () => void): void => {
   for (let i = 0; i < 24; i++) {
     const t = now + i * beat;
     if (i % 2 === 1) {
-      scheduleNoiseTransient(ctx, t, 0.035, 3200, 1.3, 0.01);
+      scheduleNoiseTransient(ctx, t, 0.035, 3200, 1.3, 0.01, 'bandpass', master);
     } else if (i % 4 === 0) {
-      scheduleBodyThud(ctx, t, 115, 48, 0.06, 0.018, 'sine');
+      scheduleBodyThud(ctx, t, 115, 48, 0.06, 0.018, 'sine', master);
     }
   }
 
@@ -2336,3 +2415,61 @@ export const playFloppyEject = (): void => {
   }
 };
 
+/** Short retro PC-speaker chirp when a rogue RAM-draining popup spawns. */
+export const playPopupAlert = (urgent = false): void => {
+  const ctx = getAudioContext();
+  if (!ctx) return;
+  try {
+    const now = ctx.currentTime;
+    const osc = ctx.createOscillator();
+    const g = ctx.createGain();
+    osc.type = 'square';
+    const baseFreq = urgent ? 920 : 620;
+    osc.frequency.setValueAtTime(baseFreq, now);
+    osc.frequency.setValueAtTime(urgent ? 1240 : 480, now + 0.045);
+    g.gain.setValueAtTime(0.0001, now);
+    g.gain.linearRampToValueAtTime(urgent ? 0.032 : 0.022, now + 0.005);
+    g.gain.exponentialRampToValueAtTime(0.0001, now + 0.095);
+    osc.connect(g);
+    g.connect(ctx.destination);
+    osc.start(now);
+    osc.stop(now + 0.105);
+  } catch {
+    // ignore audio errors
+  }
+};
+
+/** Crisp switch snap when a player dismisses a RAM popup. */
+export const playPopupClose = (): void => {
+  const ctx = getAudioContext();
+  if (!ctx) return;
+  try {
+    const now = ctx.currentTime;
+    scheduleNoiseTransient(ctx, now, 0.012, 2200, 2.1, 0.03);
+    scheduleBodyThud(ctx, now, 340, 120, 0.028, 0.032, 'triangle');
+  } catch {
+    // ignore audio errors
+  }
+};
+
+/** Subtle urgent memory-full warning beep when RAM exceeds 80%. */
+export const playRamCriticalBeep = (): void => {
+  const ctx = getAudioContext();
+  if (!ctx) return;
+  try {
+    const now = ctx.currentTime;
+    const osc = ctx.createOscillator();
+    const g = ctx.createGain();
+    osc.type = 'sawtooth';
+    osc.frequency.setValueAtTime(880, now);
+    g.gain.setValueAtTime(0.0001, now);
+    g.gain.linearRampToValueAtTime(0.025, now + 0.006);
+    g.gain.exponentialRampToValueAtTime(0.0001, now + 0.075);
+    osc.connect(g);
+    g.connect(ctx.destination);
+    osc.start(now);
+    osc.stop(now + 0.085);
+  } catch {
+    // ignore audio errors
+  }
+};
